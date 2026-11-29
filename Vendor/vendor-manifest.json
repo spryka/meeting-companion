@@ -1,7 +1,39 @@
 {
   "version": "1.0",
-  "total_files": 764,
+  "total_files": 773,
   "files": [
+    {
+      "path": "Sources/MeetingTranscriptionPipeline/EDIAR/Clustering.swift",
+      "sha256": "4ea650399a9cba6f6224f63016be4f375209192f824b1d63edb286cd18de11cd",
+      "size": 11144,
+      "status": "adapted_offline",
+      "upstream_repo": "https://github.com/KyuDan1/eDIAR",
+      "upstream_revision": "dd98ae3e156b283af44b8d4b575f3b5c354b3f01"
+    },
+    {
+      "path": "Sources/MeetingTranscriptionPipeline/EDIAR/EMeans.swift",
+      "sha256": "0a30cc8db005a1d457f85b45f78995e6fc5abda700da9f25d6e71bf43c721fc8",
+      "size": 6418,
+      "status": "adapted_offline",
+      "upstream_repo": "https://github.com/facebookresearch/faiss",
+      "upstream_revision": "7767c6396381c6586aba873fda72eec8d6819b7b"
+    },
+    {
+      "path": "Sources/MeetingTranscriptionPipeline/EDIAR/FeatureExtractor.swift",
+      "sha256": "3c13857b363c48455da5a4e6104786c3b80a01e5cef2c3b9f3a3c279e11cc9eb",
+      "size": 7022,
+      "status": "adapted_offline",
+      "upstream_repo": "https://github.com/KyuDan1/eDIAR",
+      "upstream_revision": "dd98ae3e156b283af44b8d4b575f3b5c354b3f01"
+    },
+    {
+      "path": "Sources/MeetingTranscriptionPipeline/EDIAR/Resources/ediar-mel80.f32",
+      "sha256": "1e154e48a10f7bce004246e7289ef8a251bedefb4b18d1656c0208cf088832b3",
+      "size": 82240,
+      "status": "generated",
+      "upstream_repo": "https://github.com/KyuDan1/eDIAR",
+      "upstream_revision": "dd98ae3e156b283af44b8d4b575f3b5c354b3f01"
+    },
     {
       "path": "Sources/MeetingTranscriptionPipeline/Voice/MelFeatureExtractor.swift",
       "sha256": "3cf96ba5fe2c5f4695c097439013e7b13c344d1fdc162220ce22d9258d02f792",
@@ -12,11 +44,11 @@
     },
     {
       "path": "Sources/MeetingTranscriptionPipeline/Voice/WeSpeakerModel.swift",
-      "sha256": "bd00c2f287264d424c5355ad04feb27a5f7cd8e6e50a2ac231f5521a98907ef3",
-      "size": 5430,
+      "sha256": "3434985fe7b314f69a334180037d97f0e63427e7e44de8ca36f29c303ea0c6e6",
+      "size": 5153,
       "upstream_repo": "https://github.com/soniqo/speech-swift",
       "upstream_revision": "b1287a6c963a38b0d4133c656725b2de7ea6bebf",
-      "status": "pristine"
+      "status": "adapted_offline"
     },
     {
       "path": "Vendor/GigaAMKit/Audio/AudioLoader.swift",
@@ -297,6 +329,40 @@
       "status": "license_text"
     },
     {
+      "path": "Vendor/LICENSES/ediar/LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "size": 11357,
+      "status": "license"
+    },
+    {
+      "path": "Vendor/LICENSES/ediar/NOTICE",
+      "sha256": "c4d8159845275f965b6ac184cea702a6bc07cb7290525856f142c0474756f076",
+      "size": 736,
+      "status": "license"
+    },
+    {
+      "path": "Vendor/LICENSES/ediar/faiss-LICENSE",
+      "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
+      "size": 1086,
+      "status": "license"
+    },
+    {
+      "path": "Vendor/LICENSES/gigaam-multilingual/Giga-LICENSE",
+      "sha256": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925",
+      "size": 1061,
+      "status": "upstream",
+      "upstream_repo": "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2",
+      "upstream_revision": "c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8"
+    },
+    {
+      "path": "Vendor/LICENSES/gigaam-multilingual/MLX-port-LICENSE",
+      "sha256": "d4d28dec323c574157d418093f8428ff04ec18f8e8ffc3ac890a896c03243b85",
+      "size": 1165,
+      "status": "upstream",
+      "upstream_repo": "https://github.com/aystream/gigaam-mlx",
+      "upstream_revision": "3cc96995b7e5d8b5e427933f35b089670567eef6"
+    },
+    {
       "path": "Vendor/LICENSES/mlx-audio-swift/LICENSE",
       "sha256": "fd330bb5d9adf9e65bfe4d8f6f90c808a4196ef5c98aad018a3344256fcb2374",
       "size": 1070,
@@ -412,8 +478,8 @@
     },
     {
       "path": "Vendor/Nemotron/BaselineMelExtractor.swift",
-      "sha256": "8eef6ec7e45a41ab88a83fbdaa4586c30e9f40e69bfc062cba3a28bcb330ec81",
-      "size": 2095,
+      "sha256": "45362f4c341667f3bf050d93ef692794a3232a7acf9a70710c9aadd191837ea9",
+      "size": 2164,
       "upstream_repo": "https://github.com/PrinceCanuma/mlx-audio",
       "upstream_revision": "v0.5.8",
       "provenance": "baseline.md (Python 0.5.8 DSP MelFeatures)",
@@ -440,8 +506,8 @@
     },
     {
       "path": "Vendor/Nemotron/Nemotron3Diarizer.swift",
-      "sha256": "2e4ea67f39e3e058701a19809aa1a01c539267f1ff618a5632ca5ab83a06243a",
-      "size": 12629,
+      "sha256": "efe2cde9509336a47314919b4d399ad6e528ac8f1b5d72eee5e1adddce27a707",
+      "size": 14569,
       "upstream_repo": "https://github.com/soniqo/speech-swift",
       "upstream_revision": "f8ca61de3902b22e3e3a1434c680c1b21d8d48af",
       "patch": "Vendor/patches/nemotron.patch",
@@ -506,14 +572,14 @@
     },
     {
       "path": "Vendor/README.md",
-      "sha256": "1f01931f9b44b5c55f971707e7053c57a1bcf941db06708382224331c625b4f1",
-      "size": 4432,
+      "sha256": "09233a6452bb1e0bf094d60ffd20c875ae609686e09a4cf0fec1cdae1a604e1c",
+      "size": 5303,
       "status": "vendor_metadata"
     },
     {
       "path": "Vendor/dependency-licenses.json",
-      "sha256": "beef6d0a8a21a91c13cf7def30f5a838bf52d2174ee6d9cab1aa71baec61357a",
-      "size": 6775,
+      "sha256": "6a8ee2ef2abdb33c4faed645456b8d852ab7dc66add33f730f8477f6d8bf1761",
+      "size": 8029,
       "status": "vendor_metadata"
     },
     {
@@ -2594,8 +2660,8 @@
     },
     {
       "path": "Vendor/mlx-audio-swift/Sources/MLXAudioSTT/Models/Parakeet/ParakeetModel.swift",
-      "sha256": "ffde0606fb0c07b34941582b8c8d9b35547d14db1f9daf64cfe1748bb40443f5",
-      "size": 51196,
+      "sha256": "741ace2c968591ef7c87c81e1dbb9069ecde94d6747c9d8ee5d1bc4caf6e6c41",
+      "size": 51357,
       "upstream_repo": "https://github.com/Blaizzy/mlx-audio-swift",
       "upstream_revision": "d4fa7be1c2fef65ed13a4f73bd58e0a23a0ba307",
       "status": "pinned_source"
@@ -6059,8 +6125,8 @@
     },
     {
       "path": "Vendor/patches/nemotron.patch",
-      "sha256": "7e765e211242d1c20c381e7c3b12ec927d2c60b8bdde297353f448604461a276",
-      "size": 29600,
+      "sha256": "50ca55a33b2d2d352345e00c525f86d5dcfe6db7cce102f2b96ce35f99728420",
+      "size": 36372,
       "status": "patch_text"
     },
     {

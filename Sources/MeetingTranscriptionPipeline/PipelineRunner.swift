@@ -42,16 +42,16 @@ public struct PipelineResult: Sendable {
 
 public final class PipelineRunner: @unchecked Sendable {
     public let modelRoot: URL
-    public let parakeetEnabled: Bool
+    public let pipeline: RecognitionPipeline
     public let echoCancelEnabled: Bool
 
     public init(
         modelRoot: URL,
-        parakeetEnabled: Bool = false,
+        pipeline: RecognitionPipeline = .gigaamV3,
         echoCancelEnabled: Bool = false
     ) {
         self.modelRoot = modelRoot.resolvingSymlinksInPath()
-        self.parakeetEnabled = parakeetEnabled
+        self.pipeline = pipeline
         self.echoCancelEnabled = echoCancelEnabled
     }
 
@@ -92,10 +92,90 @@ public final class PipelineRunner: @unchecked Sendable {
         return try reader.next() ?? []
     }
 
+    private func makeRecognizer(checkCancel: @escaping () throws -> Void) throws
+        -> ([Float], Double, Double, Bool) throws -> [PipelineWord] {
+        if pipeline.usesMultilingual {
+            let recognizer: MultilingualRecognizer
+            do {
+                recognizer = try MultilingualRecognizer(directory: modelPath(ModelAssets.multilingualSpec.name))
+            } catch {
+                throw PipelineError("\(pipeline.recognitionModel): \(error.localizedDescription)")
+            }
+            return { samples, start, end, last in
+                let words = try recognizer.recognize(samples, checkCancel: checkCancel)
+                return try PipelineLogic.placeWindowWords(words, start: start, end: end, last: last)
+            }
+        }
+        let gigaamDir = modelPath("gigaam")
+        let bundle = try ModelBundle.load(configuration: .init(modelDirectory: gigaamDir))
+        guard bundle.manifest.sampleRate == 16000, let weights = bundle.weightsURL else {
+            throw PipelineError("Некорректная модель GigaAM в \(gigaamDir.path)")
+        }
+        let frontend = try MelSpectrogramProcessor(assetsDirectory: gigaamDir)
+        let tokenizer = try SentencePieceTokenizer(modelURL: bundle.tokenizerURL)
+        let store = try GigaAMTensorStore(weightsURL: weights, computeDType: nil)
+        let encoder = try GigaAMEncoder(store: store)
+        let head = try GigaAMRNNTHead(store: store)
+        let decoder = RNNTGreedyDecoder()
+        for name in store.names() { eval(try store.load(name)) }
+        MLX.Stream.gpu.synchronize()
+
+        return { samples, start, end, last in
+            var chunk = samples
+            if chunk.count < 320 { chunk += [Float](repeating: 0, count: 320 - chunk.count) }
+            let f = try frontend.computeFlat(samples: chunk)
+            let e = encoder.forward(features: MLXArray(f.features, f.shape), length: f.length)
+            MLX.Stream.gpu.synchronize()
+            let decoded = try decoder.decodeTimed(head: head, encoded: e.encoded, encodedLength: e.length)
+            MLX.Stream.gpu.synchronize()
+            let tokens: [ASRToken] = try decoded.result.steps.filter { !$0.isBlank }.map { step in
+                guard let piece = tokenizer.piece(forTokenId: step.token) else {
+                    throw PipelineError("Неизвестный токен ASR: \(step.token)")
+                }
+                let time = Double(step.timeIndex) * 0.04
+                return ASRToken(id: step.token, piece: piece, start: time,
+                                end: min(end - start, time + 0.1), frame: step.timeIndex)
+            }
+            return try PipelineLogic.assemble(tokens, start: start, end: end, last: last)
+        }
+    }
+
+    public func verifyLocalLoad(checkCancel: @escaping () throws -> Void = {}) throws {
+        func verify(_ model: String?, _ load: () throws -> Void) throws {
+            try checkCancellation(checkCancel)
+            do {
+                try autoreleasepool { try load() }
+                MLX.Stream.gpu.synchronize()
+                Memory.clearCache()
+            } catch {
+                try checkCancellation(checkCancel)
+                let component = model.map { "\($0): " } ?? ""
+                throw PipelineError("\(pipeline.title) — " + component + error.localizedDescription)
+            }
+        }
+        try verify(pipeline.recognitionModel) { _ = try makeRecognizer(checkCancel: checkCancel) }
+        try verify(DiarizationModel.nemotron.title) {
+            _ = try Nemotron3Diarizer.fromMLXDirectory(modelPath(ModelAssets.nemotronSpec.name))
+        }
+        if pipeline.diarizationModel == .ediar {
+            try verify("WeSpeaker") { _ = try makeEDIARFeatureExtractor() }
+        }
+        if pipeline.usesParakeet {
+            try verify("Parakeet") { _ = try loadParakeet() }
+        }
+        try checkCancellation(checkCancel)
+    }
+
+    private func loadParakeet() throws -> ParakeetModel {
+        let directory = modelPath(ModelAssets.parakeetSpec.name)
+        return try ParakeetModel.fromDirectory(directory, computeDType: .float16,
+                                               weightsURL: directory.appendingPathComponent("model.safetensors"))
+    }
+
     public func run(
         sources: RecordingSources,
         resultID: String = "res_" + UUID().uuidString.prefix(8).lowercased(),
-        checkCancel: @escaping () throws -> Void = {},
+        checkCancel: @escaping @Sendable () throws -> Void = {},
         onProgress: (@Sendable (PipelineProgressEvent) -> Void)? = nil
     ) throws -> PipelineResult {
         try checkCancellation(checkCancel)
@@ -187,156 +267,38 @@ public final class PipelineRunner: @unchecked Sendable {
             windowMask: PipelineLogic.windows(remoteCount).map { _ in true }
         ))
 
-        // ----------------------------------------------------
-        // Stage 1: Nemotron diarization and speech-window selection
-        // ----------------------------------------------------
-        func completeDiarization(_ index: Int) {
-            let channel = channels[index]
-            channels[index].windowMask = PipelineLogic.speechMask(
-                channel.frameCount, channel.intervals, status: channel.diarizationStatus
-            )
-            var reasons = channel.warnings.map(\.message)
-            if channel.diarizationStatus == .disabled { reasons.append("Модель Nemotron недоступна.") }
-            if channel.diarizationStatus != .completed || channel.intervals.isEmpty {
-                reasons.append("Нет интервалов речи Nemotron; распознаются все окна.")
-            }
-            let state: TranscriptionProgress.State = channel.diarizationStatus == .completed ? .completed
-                : channel.diarizationStatus == .failed ? .failed : .skipped
-            station(.diarization, channel.id.rawValue, state, reasons.joined(separator: "\n"))
-        }
-        try checkCancellation(checkCancel)
-        station(.diarization, "host", .started)
-        let nemotronDir = modelPath("nemotron")
-        if FileManager.default.fileExists(atPath: nemotronDir.path) {
-            do {
-                let diarizer = try Nemotron3Diarizer.fromMLXDirectory(nemotronDir)
-                for i in channels.indices {
-                    try checkCancellation(checkCancel)
-                    onProgress?(PipelineProgressEvent(stage: .diarization, channel: channels[i].id.rawValue, completed: 0, total: 1))
-                    do {
-                        diarizer.resetState()
-                        let samples = try loadAudioChunk(url: channels[i].recognitionURL, range: 0..<channels[i].frameCount)
-                        let diarResult = try diarizer.diarize(
-                            audio: samples,
-                            sampleRate: 16000,
-                            config: DiarizationConfig(onset: 0.5, offset: 0.5, minSpeechDuration: 0, minSilenceDuration: 0),
-                            coreEncoderFrames: 340,
-                            rightContextEncoderFrames: 40
-                        )
-                        try checkCancellation(checkCancel)
-                        let intervals = diarResult.segments.map {
-                            DiarizationInterval(start: Double($0.startTime), end: Double($0.endTime), speaker: $0.speakerId)
-                        }
-                        if intervals.isEmpty {
-                            channels[i].diarizationStatus = .failed
-                            channels[i].warnings.append(TranscriptDocument.Warning(
-                                code: "diarization_no_speech",
-                                sourceID: channels[i].id,
-                                message: "Nemotron не обнаружил речи в дорожке \(channels[i].id.rawValue)"
-                            ))
-                        } else {
-                            channels[i].intervals = intervals
-                            channels[i].detectedVoiceCount = diarResult.numSpeakers
-                            channels[i].diarizationStatus = .completed
-                            if diarResult.numSpeakers >= 8 {
-                                channels[i].warnings.append(TranscriptDocument.Warning(
-                                    code: "diarization_voice_limit",
-                                    sourceID: channels[i].id,
-                                    message: "Достигнут предел 8 голосов для дорожки \(channels[i].id.rawValue)"
-                                ))
-                            }
-                        }
-                    } catch {
-                        try checkCancellation(checkCancel)
-                        channels[i].diarizationStatus = .failed
-                        channels[i].warnings.append(TranscriptDocument.Warning(
-                            code: "diarization_failed",
-                            sourceID: channels[i].id,
-                            message: "Сбой диаризации: \(error.localizedDescription)"
-                        ))
-                    }
-                    completeDiarization(i)
-
-                }
-            } catch {
-                try checkCancellation(checkCancel)
-                for i in channels.indices {
-                    channels[i].diarizationStatus = .failed
-                    channels[i].warnings.append(TranscriptDocument.Warning(
-                        code: "diarization_load_failed",
-                        sourceID: channels[i].id,
-                        message: "Не удалось загрузить модель диаризации: \(error.localizedDescription)"
-                    ))
-                    completeDiarization(i)
-                }
-            }
-            MLX.Stream.gpu.synchronize()
-            Memory.clearCache()
-        } else {
-            for i in channels.indices { completeDiarization(i) }
-        }
+        try runDiarization(&channels, checkCancel: checkCancel, onProgress: onProgress)
 
         // ----------------------------------------------------
         // Stage 2: GigaAM (Mandatory ASR)
         // ----------------------------------------------------
         try checkCancellation(checkCancel)
         station(.gigaam, "host", .started)
-        let gigaamDir = modelPath("gigaam")
-        let bundle = try ModelBundle.load(configuration: .init(modelDirectory: gigaamDir))
-        guard bundle.manifest.sampleRate == 16000, let weights = bundle.weightsURL else {
-            throw PipelineError("Некорректная модель GigaAM в \(gigaamDir.path)")
-        }
-        let frontend = try MelSpectrogramProcessor(assetsDirectory: gigaamDir)
-        let tokenizer = try SentencePieceTokenizer(modelURL: bundle.tokenizerURL)
-        let store = try GigaAMTensorStore(weightsURL: weights, computeDType: nil)
-        let encoder = try GigaAMEncoder(store: store)
-        let head = try GigaAMRNNTHead(store: store)
-        let decoder = RNNTGreedyDecoder()
-        for name in store.names() { eval(try store.load(name)) }
-        MLX.Stream.gpu.synchronize()
+        do {
+            let recognize = try makeRecognizer(checkCancel: checkCancel)
+            for i in channels.indices {
+                let grid = PipelineLogic.windows(channels[i].frameCount)
+                onProgress?(PipelineProgressEvent(stage: .gigaam, channel: channels[i].id.rawValue, completed: 0, total: grid.count))
 
-        for i in channels.indices {
-            let grid = PipelineLogic.windows(channels[i].frameCount)
-            onProgress?(PipelineProgressEvent(stage: .gigaam, channel: channels[i].id.rawValue, completed: 0, total: grid.count))
-
-            for (j, range) in grid.enumerated() {
-                try checkCancellation(checkCancel)
-                if channels[i].windowMask[j] {
-                    let start = Double(range.lowerBound) / 16000.0
-                    let end = Double(range.upperBound) / 16000.0
-                    let tokens: [ASRToken] = try autoreleasepool {
-                        var chunk = try self.loadAudioChunk(url: channels[i].recognitionURL, range: range)
-                        if chunk.count < 320 {
-                            chunk += [Float](repeating: 0, count: 320 - chunk.count)
+                for (j, range) in grid.enumerated() {
+                    try checkCancellation(checkCancel)
+                    if channels[i].windowMask[j] {
+                        let start = Double(range.lowerBound) / 16000.0
+                        let end = Double(range.upperBound) / 16000.0
+                        let words = try autoreleasepool {
+                            let chunk = try self.loadAudioChunk(url: channels[i].recognitionURL, range: range)
+                            return try recognize(chunk, start, end, range.upperBound == channels[i].frameCount)
                         }
-                        let f = try frontend.computeFlat(samples: chunk)
-                        let e = encoder.forward(features: MLXArray(f.features, f.shape), length: f.length)
-                        MLX.Stream.gpu.synchronize()
-                        let decoded = try decoder.decodeTimed(head: head, encoded: e.encoded, encodedLength: e.length)
-                        MLX.Stream.gpu.synchronize()
-                        return try decoded.result.steps.filter { !$0.isBlank }.map { s -> ASRToken in
-                            guard let p = tokenizer.piece(forTokenId: s.token) else {
-                                throw PipelineError("Неизвестный токен ASR: \(s.token)")
-                            }
-                            let t = Double(s.timeIndex) * 0.04
-                            return ASRToken(id: s.token, piece: p, start: t, end: min(end - start, t + 0.1), frame: s.timeIndex)
-                        }
+                        channels[i].gigaamWords += words
                     }
-                    MLX.Stream.gpu.synchronize()
-                    channels[i].gigaamWords += try PipelineLogic.assemble(
-                        tokens,
-                        start: start,
-                        end: end,
-                        last: range.upperBound == channels[i].frameCount
-                    )
+                    onProgress?(PipelineProgressEvent(stage: .gigaam, channel: channels[i].id.rawValue, completed: j + 1, total: grid.count))
                 }
-                onProgress?(PipelineProgressEvent(stage: .gigaam, channel: channels[i].id.rawValue, completed: j + 1, total: grid.count))
-            }
 
-            station(.speakers, channels[i].id.rawValue, .started)
-            channels[i].gigaamWords = PipelineLogic.assign(channels[i].gigaamWords, channels[i].intervals)
-            channels[i].finalWords = channels[i].gigaamWords
-            station(.speakers, channels[i].id.rawValue, .completed)
+                station(.speakers, channels[i].id.rawValue, .started)
+                channels[i].gigaamWords = PipelineLogic.assign(channels[i].gigaamWords, channels[i].intervals)
+                channels[i].finalWords = channels[i].gigaamWords
+                station(.speakers, channels[i].id.rawValue, .completed)
+            }
         }
         MLX.Stream.gpu.synchronize()
         Memory.clearCache()
@@ -345,13 +307,13 @@ public final class PipelineRunner: @unchecked Sendable {
         // Stage 3: Parakeet Cascade (Optional)
         // ----------------------------------------------------
         var allSuggestions: [Suggestion] = []
-        if parakeetEnabled {
+        if pipeline.usesParakeet {
             station(.parakeet, "host", .started)
             try checkCancellation(checkCancel)
             let parakeetDir = modelPath("parakeet")
             if FileManager.default.fileExists(atPath: parakeetDir.path) {
                 do {
-                    let parakeetModel = try ParakeetModel.fromDirectory(parakeetDir, computeDType: .float16)
+                    let parakeetModel = try loadParakeet()
                     eval(parakeetModel.parameters())
                     MLX.Stream.gpu.synchronize()
 
@@ -475,7 +437,8 @@ public final class PipelineRunner: @unchecked Sendable {
                 )
             }
             let original = Dictionary(uniqueKeysWithValues: channels.map { ($0.id, $0.sha256) })
-            voiceQuality = VoiceAudioQuality(resultID: resultID, producer: "nemotron-intervals-v1", sources: qualitySources,
+            let producer = "\(pipeline.diarizationModel.rawValue)-intervals-v1"
+            voiceQuality = VoiceAudioQuality(resultID: resultID, producer: producer, sources: qualitySources,
                                             recordingFingerprint: VoiceAudioQuality.recordingFingerprint(originalFingerprints: original))
         } catch {
             voiceQuality = nil
@@ -489,7 +452,8 @@ public final class PipelineRunner: @unchecked Sendable {
             resultID: resultID,
             aec: TranscriptDocument.AEC(requested: echoCancelEnabled, outcome: aecOutcome),
             playback: playback,
-            additionalWarnings: additionalWarnings
+            additionalWarnings: additionalWarnings,
+            diarizationModel: pipeline.diarizationModel
         )
 
         var journalData: Data? = nil
@@ -509,6 +473,220 @@ public final class PipelineRunner: @unchecked Sendable {
             correctionJournalData: journalData,
             voiceQuality: voiceQuality
         )
+    }
+
+    typealias SourceDiarizer = (ChannelAudio) throws -> (intervals: [DiarizationInterval], voiceCount: Int)
+
+    func runDiarization(
+        _ channels: inout [ChannelAudio],
+        checkCancel: @escaping @Sendable () throws -> Void,
+        onProgress: (@Sendable (PipelineProgressEvent) -> Void)?
+    ) throws {
+        if pipeline.diarizationModel == .ediar {
+            try runEDIAR(&channels, checkCancel: checkCancel, onProgress: onProgress)
+            return
+        }
+        // Release the diarizer and its inference buffers before creating ASR.
+        try autoreleasepool {
+            try diarizeSources(&channels, checkCancel: checkCancel, onProgress: onProgress) {
+                try makeNemotronDiarizer()
+            }
+        }
+        MLX.Stream.gpu.synchronize()
+        Memory.clearCache()
+    }
+
+    private func makeNemotronDiarizer() throws -> SourceDiarizer? {
+        let directory = modelPath(ModelAssets.nemotronSpec.name)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
+        let model = try Nemotron3Diarizer.fromMLXDirectory(directory)
+        return { channel in
+            model.resetState()
+            let samples = try self.loadAudioChunk(url: channel.recognitionURL, range: 0..<channel.frameCount)
+            let result = try model.diarize(
+                audio: samples, sampleRate: 16000,
+                config: DiarizationConfig(onset: 0.5, offset: 0.5, minSpeechDuration: 0, minSilenceDuration: 0),
+                coreEncoderFrames: 340, rightContextEncoderFrames: 40
+            )
+            return (result.segments.map {
+                DiarizationInterval(start: Double($0.startTime), end: Double($0.endTime), speaker: $0.speakerId)
+            }, result.numSpeakers)
+        }
+    }
+
+    func diarizeSources(
+        _ channels: inout [ChannelAudio],
+        checkCancel: () throws -> Void,
+        onProgress: (@Sendable (PipelineProgressEvent) -> Void)?,
+        makeDiarizer: () throws -> SourceDiarizer?
+    ) throws {
+        try checkCancel()
+        if let first = channels.first { startDiarization(first, onProgress: onProgress) }
+        let load = Result { try makeDiarizer() }
+
+        for index in channels.indices {
+            try checkCancel()
+            var channel = channels[index]
+            if index != channels.startIndex { startDiarization(channel, onProgress: onProgress) }
+            switch load {
+            case .failure(let error):
+                channel.diarizationStatus = .failed
+                channel.warnings.append(.init(code: "diarization_load_failed", sourceID: channel.id,
+                    message: "Не удалось загрузить модель диаризации: \(error.localizedDescription)"))
+            case .success(nil):
+                break
+            case .success(let diarize?):
+                let input = channel
+                try applyDiarization(to: &channel, checkCancel: checkCancel) { try diarize(input) }
+            }
+            finishDiarization(&channel, onProgress: onProgress)
+            channels[index] = channel
+        }
+    }
+
+    private func startDiarization(
+        _ channel: ChannelAudio, onProgress: (@Sendable (PipelineProgressEvent) -> Void)?
+    ) {
+        onProgress?(PipelineProgressEvent(stage: .diarization, channel: channel.id.rawValue,
+                                          completed: 0, total: 0, state: .started))
+    }
+
+    private func applyDiarization(
+        to channel: inout ChannelAudio, checkCancel: () throws -> Void,
+        run: () throws -> (intervals: [DiarizationInterval], voiceCount: Int)
+    ) throws {
+        let model = pipeline.diarizationModel
+        do {
+            let (intervals, count) = try run()
+            try checkCancel()
+            if intervals.isEmpty && model == .nemotron {
+                channel.diarizationStatus = .failed
+                channel.warnings.append(.init(code: "diarization_no_speech", sourceID: channel.id,
+                    message: "Nemotron не обнаружил речи в дорожке \(channel.id.rawValue)"))
+            } else {
+                channel.intervals = intervals
+                channel.detectedVoiceCount = count
+                channel.diarizationStatus = .completed
+                if let limit = model.speakerLimit, count >= limit {
+                    channel.warnings.append(.init(code: "diarization_voice_limit", sourceID: channel.id,
+                        message: "Достигнут предел \(limit) голосов для дорожки \(channel.id.rawValue)"))
+                }
+            }
+        } catch {
+            try checkCancel()
+            channel.diarizationStatus = .failed
+            channel.warnings.append(.init(code: "diarization_failed", sourceID: channel.id,
+                message: "Сбой диаризации \(model.title): \(error.localizedDescription)"))
+        }
+    }
+
+    private func finishDiarization(
+        _ channel: inout ChannelAudio, onProgress: (@Sendable (PipelineProgressEvent) -> Void)?
+    ) {
+        let model = pipeline.diarizationModel
+        channel.windowMask = PipelineLogic.speechMask(channel.frameCount, channel.intervals, status: channel.diarizationStatus)
+        var reasons = channel.warnings.map(\.message)
+        if channel.diarizationStatus == .disabled { reasons.append("Модель \(model.title) недоступна.") }
+        if channel.diarizationStatus != .completed || (channel.intervals.isEmpty && model == .nemotron) {
+            reasons.append("Нет интервалов речи \(model.title); распознаются все окна.")
+        }
+        let state: TranscriptionProgress.State = switch channel.diarizationStatus {
+        case .completed: .completed
+        case .failed: .failed
+        case .disabled: .skipped
+        }
+        onProgress?(PipelineProgressEvent(stage: .diarization, channel: channel.id.rawValue, completed: 0, total: 0,
+                                          warning: reasons.isEmpty ? nil : reasons.joined(separator: "\n"), state: state))
+    }
+
+    private func makeEDIARFeatureExtractor() throws -> EDIARFeatureExtractor {
+        try EDIARFeatureExtractor(weights: modelPath(ModelAssets.voiceSpec.name).appendingPathComponent("model.safetensors"))
+    }
+
+    typealias EDIARPosteriors = (values: [Float], partialFramePeak: Float)
+
+    private func runEDIAR(
+        _ channels: inout [ChannelAudio], checkCancel: @escaping @Sendable () throws -> Void,
+        onProgress: (@Sendable (PipelineProgressEvent) -> Void)?
+    ) throws {
+        let priorCacheLimit = Memory.cacheLimit
+        Memory.cacheLimit = min(priorCacheLimit, 128 * 1024 * 1024)
+        func releaseBuffers() {
+            MLX.Stream.gpu.synchronize()
+            Memory.clearCache()
+        }
+        defer {
+            releaseBuffers()
+            Memory.cacheLimit = priorCacheLimit
+        }
+        try runEDIARSources(&channels, checkCancel: checkCancel, onProgress: onProgress, betweenModels: releaseBuffers) {
+            let model = try Nemotron3Diarizer.fromMLXDirectory(modelPath(ModelAssets.nemotronSpec.name))
+            return { channel in
+                let samples = try self.loadAudioChunk(url: channel.recognitionURL, range: 0..<channel.frameCount)
+                return try model.corePosteriors80ms(audio: samples, sampleRate: 16_000, checkCancel: checkCancel)
+            }
+        } makeEmbeddings: {
+            let model = try makeEDIARFeatureExtractor()
+            return { try model.extract(from: $0, checkCancel: checkCancel) }
+        }
+    }
+
+    func runEDIARSources(
+        _ channels: inout [ChannelAudio], checkCancel: () throws -> Void,
+        onProgress: (@Sendable (PipelineProgressEvent) -> Void)?,
+        betweenModels: () -> Void,
+        makePosteriors: () throws -> (ChannelAudio) throws -> EDIARPosteriors,
+        makeEmbeddings: () throws -> (URL) throws -> [Float]
+    ) throws {
+        func load<T>(_ name: String, _ model: () throws -> T) throws -> T {
+            try checkCancel()
+            do { return try model() }
+            catch {
+                try checkCancel()
+                throw PipelineError("eDIAR · \(name): \(error.localizedDescription)")
+            }
+        }
+        // These models run serially. Emit the active source in both passes, with
+        // terminal source events only after clustering and the gate are ready.
+        if let first = channels.first { startDiarization(first, onProgress: onProgress) }
+        let posteriors = try autoreleasepool {
+            let infer = try load("Nemotron", makePosteriors)
+            return try channels.enumerated().map { index, channel -> Result<EDIARPosteriors, Error> in
+                try checkCancel()
+                if index > 0 { startDiarization(channel, onProgress: onProgress) }
+                let result = Result { try autoreleasepool { try infer(channel) } }
+                try checkCancel()
+                return result
+            }
+        }
+        betweenModels()
+
+        try autoreleasepool {
+            let infer = try load("WeSpeaker", makeEmbeddings)
+            for index in channels.indices {
+                try checkCancel()
+                var channel = channels[index]
+                startDiarization(channel, onProgress: onProgress)
+                let url = channel.recognitionURL
+                let duration = channel.duration
+                try applyDiarization(to: &channel, checkCancel: checkCancel) {
+                    let probabilities = try posteriors[index].get()
+                    let embeddings = try infer(url)
+                    let intervals = try EDIARClustering.fit(
+                        embeddings: embeddings, probabilities: probabilities.values,
+                        partialFramePeak: probabilities.partialFramePeak, checkCancel: checkCancel
+                    )
+                    let clipped = intervals.compactMap { interval -> DiarizationInterval? in
+                        let end = min(interval.end, duration)
+                        guard interval.start < end else { return nil }
+                        return DiarizationInterval(start: interval.start, end: end, speaker: interval.speaker)
+                    }
+                    return (clipped, Set(clipped.map(\.speaker)).count)
+                }
+                finishDiarization(&channel, onProgress: onProgress)
+                channels[index] = channel
+            }
+        }
     }
 
     static func voiceIntervals(
@@ -545,7 +723,8 @@ public final class PipelineRunner: @unchecked Sendable {
         resultID: String,
         aec: TranscriptDocument.AEC,
         playback: TranscriptDocument.Playback,
-        additionalWarnings: [TranscriptDocument.Warning]
+        additionalWarnings: [TranscriptDocument.Warning],
+        diarizationModel: DiarizationModel = .nemotron
     ) throws -> TranscriptDocument {
         var docSources: [TranscriptDocument.Source] = []
         var docSpeakers: [TranscriptDocument.Speaker] = []
@@ -658,6 +837,7 @@ public final class PipelineRunner: @unchecked Sendable {
             schemaVersion: 1,
             resultID: resultID,
             createdAt: createdAtStr,
+            diarizationModel: diarizationModel,
             sources: docSources,
             speakers: docSpeakers,
             words: docWords,

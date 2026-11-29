@@ -113,15 +113,16 @@ protocol Nemotron3InferenceBackend: AnyObject {
 /// The model predicts 10 ms speaker activity while keeping cache state at 80 ms.
 public final class Nemotron3Diarizer {
     private let backend: Nemotron3InferenceBackend
-    private let melExtractor: ([Float]) -> ([Float], Int)
+    private let melExtractor: ([Float], () throws -> Void) throws -> ([Float], Int)
     let config: SortformerConfig
     private var state: SortformerStreamingState
     private let updater: SortformerStateUpdater
 
-    init(backend: Nemotron3InferenceBackend, extract: (([Float]) -> ([Float], Int))? = nil) {
+    init(backend: Nemotron3InferenceBackend, extract: (([Float], () throws -> Void) throws -> ([Float], Int))? = nil) {
         self.backend = backend
         self.config = .nemotron3Offline
-        self.melExtractor = extract ?? SortformerMelExtractor(config: config).extract
+        let defaultExtractor = SortformerMelExtractor(config: config)
+        self.melExtractor = extract ?? { samples, _ in defaultExtractor.extract(samples) }
         self.state = SortformerStreamingState(config: config)
         self.updater = SortformerStateUpdater(
             config: config,
@@ -140,6 +141,39 @@ public final class Nemotron3Diarizer {
         coreEncoderFrames: Int = 340,
         rightContextEncoderFrames: Int = 40
     ) throws -> DiarizationResult {
+        let probabilities = try collectPosteriors(
+            audio: audio, sampleRate: sampleRate, coreEncoderFrames: coreEncoderFrames,
+            rightContextEncoderFrames: rightContextEncoderFrames, step: .milliseconds10, checkCancel: {}
+        )
+        let segments = SortformerDiarizer.binarize(
+            probs: probabilities.values,
+            frameCount: probabilities.values.count / config.maxSpeakers,
+            audioDuration: Float(probabilities.sampleCount) / Float(config.sampleRate),
+            config: config,
+            thresholds: thresholds)
+        return DiarizationResult(
+            segments: segments,
+            numSpeakers: Set(segments.map(\.speakerId)).count,
+            speakerEmbeddings: [])
+    }
+
+    /// Frame-major posteriors for complete 80 ms core frames, excluding cache and right context.
+    public func corePosteriors80ms(
+        audio: [Float], sampleRate: Int, checkCancel: () throws -> Void
+    ) throws -> (values: [Float], partialFramePeak: Float) {
+        let output = try collectPosteriors(audio: audio, sampleRate: sampleRate, coreEncoderFrames: 340,
+                                           rightContextEncoderFrames: 40, step: .milliseconds80,
+                                           checkCancel: checkCancel)
+        return (output.values, output.partialFramePeak)
+    }
+
+    private enum PosteriorStep { case milliseconds10, milliseconds80 }
+
+    private func collectPosteriors(
+        audio: [Float], sampleRate: Int, coreEncoderFrames: Int, rightContextEncoderFrames: Int,
+        step: PosteriorStep, checkCancel: () throws -> Void
+    ) throws -> (values: [Float], sampleCount: Int, partialFramePeak: Float) {
+        try checkCancel()
         guard (1...340).contains(coreEncoderFrames),
               (0...40).contains(rightContextEncoderFrames),
               coreEncoderFrames + rightContextEncoderFrames <= 380 else {
@@ -148,11 +182,12 @@ public final class Nemotron3Diarizer {
         }
         let samples = DiarizationHelpers.resample(
             audio, from: sampleRate, to: config.sampleRate)
-        guard !samples.isEmpty else { return Self.emptyResult }
+        guard !samples.isEmpty else { return ([], 0, 0) }
 
         resetState()
-        let (melSpec, totalMelFrames) = melExtractor(samples)
-        guard totalMelFrames > 0 else { return Self.emptyResult }
+        let (melSpec, totalMelFrames) = try melExtractor(samples, checkCancel)
+        try checkCancel()
+        guard totalMelFrames > 0 else { return ([], samples.count, 0) }
 
         let encoderStride = config.subsamplingFactor
         let rightEncoderFrames = rightContextEncoderFrames
@@ -166,11 +201,14 @@ public final class Nemotron3Diarizer {
         let dim = config.fcDModel
         let speakers = config.maxSpeakers
 
-        var allHighResolutionProbabilities: [Float] = []
-        allHighResolutionProbabilities.reserveCapacity(totalMelFrames * speakers)
+        let frameStride = step == .milliseconds80 ? encoderStride : 1
+        var probabilities: [Float] = []
+        probabilities.reserveCapacity(totalMelFrames / frameStride * speakers)
         var startFrame = 0
+        var partialFramePeak: Float = 0
 
         while startFrame < totalMelFrames {
+            try checkCancel()
             let endFrame = min(startFrame + coreMelFrames, totalMelFrames)
             let rightOffset = min(
                 rightEncoderFrames * encoderStride,
@@ -190,6 +228,7 @@ public final class Nemotron3Diarizer {
             let allChunkEmbeddings = try autoreleasepool {
                 try backend.preencode(chunk: chunk)
             }
+            try checkCancel()
             let validChunkEmbeddingFrames = min(
                 fixedChunkEmbeddingFrames,
                 (validChunkMelFrames + encoderStride - 1) / encoderStride)
@@ -228,6 +267,7 @@ public final class Nemotron3Diarizer {
                 try backend.predictHead(
                     packedEmbeddings: packed, validLength: packedRows)
             }
+            try checkCancel()
             guard output.probabilities80ms.count == packedCapacity * speakers,
                   output.probabilities10ms.count
                     == packedCapacity * encoderStride * speakers else {
@@ -245,37 +285,31 @@ public final class Nemotron3Diarizer {
                 leftContext: 0,
                 rightContext: rightContext)
 
-            // High-resolution predictions are laid out over
-            // [spkcache | fifo | chunk] at eight 10 ms rows per cache row.
-            let highStartFrame = (previousSpkcacheLength + previousFifoLength)
-                * encoderStride
-            let emittedFrames = endFrame - startFrame
-            let highStart = highStartFrame * speakers
-            let highEnd = highStart + emittedFrames * speakers
-            guard highEnd <= output.probabilities10ms.count else {
-                throw Nemotron3DiarizationError.runtime(
-                    "10 ms core slice exceeds the head output")
+            let coreStart = (previousSpkcacheLength + previousFifoLength) * encoderStride
+            let first = coreStart / frameStride * speakers
+            let end = first + (endFrame - startFrame) / frameStride * speakers
+            let values = step == .milliseconds80 ? output.probabilities80ms : output.probabilities10ms
+            guard end <= values.count else {
+                throw Nemotron3DiarizationError.runtime("core slice exceeds the head output")
             }
-            allHighResolutionProbabilities.append(
-                contentsOf: output.probabilities10ms[highStart..<highEnd])
+            probabilities.append(contentsOf: values[first..<end])
+            if step == .milliseconds80 {
+                let coreCount = endFrame - startFrame
+                let remainder = coreCount % encoderStride
+                let highEnd = (coreStart + coreCount) * speakers
+                let highStart = highEnd - remainder * speakers
+                guard highEnd <= output.probabilities10ms.count else {
+                    throw Nemotron3DiarizationError.runtime("partial core slice exceeds the head output")
+                }
+                if let peak = output.probabilities10ms[highStart..<highEnd].max() {
+                    partialFramePeak = max(partialFramePeak, peak)
+                }
+            }
             startFrame = endFrame
         }
 
-        let audioDuration = Float(samples.count) / Float(config.sampleRate)
-        let segments = SortformerDiarizer.binarize(
-            probs: allHighResolutionProbabilities,
-            frameCount: allHighResolutionProbabilities.count / config.maxSpeakers,
-            audioDuration: audioDuration,
-            config: config,
-            thresholds: thresholds)
-        return DiarizationResult(
-            segments: segments,
-            numSpeakers: Set(segments.map(\.speakerId)).count,
-            speakerEmbeddings: [])
+        return (probabilities, samples.count, partialFramePeak)
     }
-
-    private static let emptyResult = DiarizationResult(
-        segments: [], numSpeakers: 0, speakerEmbeddings: [])
 
     fileprivate static func copy(
         source: [Float],

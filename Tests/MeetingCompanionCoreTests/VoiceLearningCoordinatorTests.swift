@@ -9,10 +9,10 @@ private struct LearningWorker: TranscriptionRunnerProtocol, VoiceEmbeddingRunner
     let beforeReply: @Sendable () throws -> Void
 
     func checkDependenciesWithOutput(
-        prepare: Bool, availability: Bool, parakeet: Bool, onOutput: (@Sendable (String) -> Void)?
+        prepare: Bool, availability: Bool, pipeline: RecognitionPipeline, onOutput: (@Sendable (String) -> Void)?
     ) async throws -> (output: String, succeeded: Bool) { throw TranscriptEditsError.notImplemented }
 
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
              onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         throw TranscriptEditsError.notImplemented
     }
@@ -317,7 +317,7 @@ private struct LearningWorker: TranscriptionRunnerProtocol, VoiceEmbeddingRunner
         if timing == .queuedExtraction || timing == .reconciledWhileQueued || timing == .libraryChangedWhileQueued {
             let updates = await processing.observe()
             var iterator = updates.makeAsyncIterator()
-            let blocker = Task { await processing.enqueue(recordingURL: recordings[0], settings: .init(parakeet: false, echoCancellation: false)) }
+            let blocker = Task { await processing.enqueue(recordingURL: recordings[0], settings: .init(pipeline: .gigaamV3, echoCancellation: false)) }
             while let update = await iterator.next() {
                 if case .snapshot(let snapshot) = update, !snapshot.admitting.isEmpty { break }
             }
@@ -1144,10 +1144,10 @@ private struct LearningWorker: TranscriptionRunnerProtocol, VoiceEmbeddingRunner
         let capturedStarts = Mutex<[Int]>([])
         struct CaptureWorker: TranscriptionRunnerProtocol, VoiceEmbeddingRunnerProtocol, AudioExporterProtocol {
             let onWindow: @Sendable (Int) -> Void
-            func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool, onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) {
+            func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline, onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) {
                 throw TranscriptEditsError.notImplemented
             }
-            func run(recording: URL, parakeet: Bool, echoCancellation: Bool, onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
+            func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool, onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
                 throw TranscriptEditsError.notImplemented
             }
             func exportMixedAudio(from inputs: [URL], to output: URL) async throws {

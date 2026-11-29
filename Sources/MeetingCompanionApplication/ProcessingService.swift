@@ -1,9 +1,10 @@
 import Foundation
 import MeetingCompanionCore
+import Synchronization
 
-/// Captured settings snapshot at the moment of recording or enqueueing.
+/// Settings captured at enqueue. A nil pipeline resolves to the app selection at start.
 public struct ProcessingJobSettings: Equatable, Sendable {
-    public let parakeet: Bool
+    public let pipeline: RecognitionPipeline?
     public let echoCancellation: Bool
     public let voiceMatchPolicy: VoiceMatchPolicy?
     public let voiceFeatureGeneration: UUID?
@@ -11,12 +12,12 @@ public struct ProcessingJobSettings: Equatable, Sendable {
     public var voiceIdentification: Bool { voiceMatchPolicy != nil }
 
     public init(
-        parakeet: Bool,
+        pipeline: RecognitionPipeline?,
         echoCancellation: Bool,
         voiceMatchPolicy: VoiceMatchPolicy? = nil,
         voiceFeatureGeneration: UUID? = nil
     ) {
-        self.parakeet = parakeet
+        self.pipeline = pipeline
         self.echoCancellation = echoCancellation
         self.voiceMatchPolicy = voiceMatchPolicy
         self.voiceFeatureGeneration = voiceFeatureGeneration
@@ -48,27 +49,27 @@ public struct ProcessingJob: Identifiable, Sendable {
 
 /// Abstract runner interface for transcribing a recording.
 public protocol TranscriptionRunnerProtocol: Sendable {
-    func checkDependencies(availability: Bool, parakeet: Bool) async throws -> Bool
+    func checkDependencies(availability: Bool, pipeline: RecognitionPipeline) async throws -> Bool
     func checkDependenciesWithOutput(
         prepare: Bool,
         availability: Bool,
-        parakeet: Bool,
+        pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?
     ) async throws -> (output: String, succeeded: Bool)
     func run(
         recording: URL,
-        parakeet: Bool,
+        pipeline: RecognitionPipeline,
         echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?
     ) async throws -> URL
 }
 
 public extension TranscriptionRunnerProtocol {
-    func checkDependencies(availability: Bool, parakeet: Bool) async throws -> Bool {
+    func checkDependencies(availability: Bool, pipeline: RecognitionPipeline) async throws -> Bool {
         try await checkDependenciesWithOutput(
             prepare: false,
             availability: availability,
-            parakeet: parakeet,
+            pipeline: pipeline,
             onOutput: nil
         ).succeeded
     }
@@ -115,13 +116,18 @@ public actor ProcessingService {
         case failed(ProcessingJob, errorDescription: String, persistenceWarning: String? = nil)
         case cancelled(ProcessingJob, persistenceWarning: String? = nil)
         case persistenceWarning(ProcessingJob, String)
-        case dependenciesChecked(output: String, succeeded: Bool)
     }
 
     public enum PreparationState: Equatable, Sendable {
         case idle
         case preparing
         case checking
+    }
+
+    public enum PreparationError: LocalizedError {
+        case busy
+
+        public var errorDescription: String? { "Сервис занят обработкой или подготовкой." }
     }
 
     public struct Snapshot: Sendable {
@@ -239,6 +245,7 @@ public actor ProcessingService {
         queue.count - queuedTranscriptions.count + (activeVoiceJob == nil ? 0 : 1)
     }
     private var activeJob: ProcessingJob?
+    private nonisolated let selectedPipeline = Mutex(RecognitionPipeline.gigaamV3)
     private var activeTask: Task<Void, Never>?
     private var cancelledJobIDs: Set<UUID> = []
     private var preparationState: PreparationState = .idle
@@ -430,6 +437,10 @@ public actor ProcessingService {
         return job
     }
 
+    public nonisolated func selectRecognitionPipeline(_ pipeline: RecognitionPipeline) {
+        selectedPipeline.withLock { $0 = pipeline }
+    }
+
     public func isProcessing(recordingURL: URL) -> Bool {
         let key = RecordingEntry.canonicalURL(recordingURL)
         return admitting[key] != nil || activeJob?.recordingURL == key || queue.contains { $0.transcription?.recordingURL == key }
@@ -491,13 +502,14 @@ public actor ProcessingService {
 
     public func checkOrPrepareDependencies(
         prepare: Bool,
-        parakeet: Bool,
+        pipeline: RecognitionPipeline,
+        availability: Bool = false,
         onOutput: (@Sendable (String) -> Void)? = nil
     ) async throws -> (output: String, succeeded: Bool) {
         let runner = transcriptionRunner
-        return try await runPreparation(prepare: prepare, reportASRResult: true) {
+        return try await runPreparation(prepare: prepare, isASR: true) {
             try await runner.checkDependenciesWithOutput(
-                prepare: prepare, availability: false, parakeet: parakeet, onOutput: onOutput
+                prepare: prepare, availability: availability, pipeline: pipeline, onOutput: onOutput
             )
         }
     }
@@ -508,26 +520,20 @@ public actor ProcessingService {
             try await voiceRunner.checkOrPrepareVoiceModel(prepare: false)
             return
         }
-        _ = try await runPreparation(prepare: true, reportASRResult: false) {
+        _ = try await runPreparation(prepare: true, isASR: false) {
             try await voiceRunner.checkOrPrepareVoiceModel(prepare: true)
             return ("", true)
         }
     }
 
     private func runPreparation(
-        prepare: Bool, reportASRResult: Bool,
+        prepare: Bool, isASR: Bool,
         operation: @escaping @Sendable () async throws -> (output: String, succeeded: Bool)
     ) async throws -> (output: String, succeeded: Bool) {
-        guard !isBusy else {
-            throw NSError(
-                domain: "ProcessingService",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Сервис занят обработкой или подготовкой."]
-            )
-        }
+        guard !isBusy else { throw PreparationError.busy }
         let id = UUID()
         preparationID = id
-        preparationIsASR = reportASRResult
+        preparationIsASR = isASR
         preparationState = prepare ? .preparing : .checking
         publishSnapshot()
         let task = Task { try await operation() }
@@ -535,7 +541,6 @@ public actor ProcessingService {
         defer { finishPreparation(id: id) }
         let result = try await task.value
         guard !task.isCancelled else { throw CancellationError() }
-        if reportASRResult { emit(.dependenciesChecked(output: result.output, succeeded: result.succeeded)) }
         return result
     }
 
@@ -584,7 +589,16 @@ public actor ProcessingService {
         publishSnapshot()
     }
 
-    private func startTranscription(_ nextJob: ProcessingJob) {
+    private func startTranscription(_ queuedJob: ProcessingJob) {
+        let settings = queuedJob.settings
+        let pipeline = settings.pipeline ?? selectedPipeline.withLock { $0 }
+        let nextJob = ProcessingJob(
+            id: queuedJob.id, recordingURL: queuedJob.recordingURL,
+            settings: .init(pipeline: pipeline, echoCancellation: settings.echoCancellation,
+                            voiceMatchPolicy: settings.voiceMatchPolicy, voiceFeatureGeneration: settings.voiceFeatureGeneration),
+            enqueuedAt: queuedJob.enqueuedAt, stoppedCapture: queuedJob.stoppedCapture
+        )
+        routes[nextJob.recordingURL] = ProcessingProgressSnapshot(job: nextJob)
         activeJob = nextJob
         emit(.started(nextJob))
 
@@ -679,7 +693,7 @@ public actor ProcessingService {
                 do {
                 let returnedURL = try await transcriptionRunner.run(
                     recording: nextJob.recordingURL,
-                    parakeet: nextJob.settings.parakeet,
+                    pipeline: pipeline,
                     echoCancellation: nextJob.settings.echoCancellation
                 ) { progress in
                     if let warning = progress.warning { warnings.append(warning) }
@@ -956,6 +970,7 @@ public struct ProcessingProgressSnapshot: Equatable, Sendable {
     }
     public enum State: String, Sendable { case future, current, completed, warning, skipped, failed }
     public let jobID: UUID
+    public let pipeline: RecognitionPipeline?
     public let route: [Station]
     public private(set) var states: [Station: State] = [:]
     public private(set) var sources: [Station: Set<String>] = [:]
@@ -971,21 +986,29 @@ public struct ProcessingProgressSnapshot: Equatable, Sendable {
     private var sourceStates: [Station: [String: State]] = [:]
     public init(job: ProcessingJob) {
         jobID = job.id
+        pipeline = job.settings.pipeline
         route = Station.allCases.filter {
             ($0 != .echo || job.settings.echoCancellation)
-                && ($0 != .correction || job.settings.parakeet)
+                && ($0 != .correction || job.settings.pipeline?.usesParakeet == true)
                 && ($0 != .voices || job.settings.voiceIdentification)
+        }
+    }
+    public var currentModel: String? {
+        switch current {
+        case .recognition: pipeline?.recognitionModel
+        case .diarization: pipeline?.diarizationModel.title ?? current?.model
+        default: current?.model
         }
     }
     public var currentIndex: Int { route.firstIndex(of: position) ?? 0 }
     public var current: Station? { local == nil && !terminal ? nil : position }
     public var countText: String {
-        guard current != nil else { return "В очереди · \(route.count) этапов" }
+        guard current != nil else { return pipeline == nil ? "В очереди" : "В очереди · \(route.count) этапов" }
         return "Этап \(currentIndex + 1) из \(route.count)"
     }
     public var localFraction: Double? {
-        guard !terminal, let local, local.state == nil,
-              [.echo, .gigaam, .speakers, .parakeet].contains(local.stage) else { return nil }
+        guard !terminal, let local, local.state == nil else { return nil }
+        guard [.echo, .gigaam, .speakers, .parakeet].contains(local.stage) else { return nil }
         return local.stageFraction
     }
     public var warnings: [String] { route.compactMap { warningsByStation[$0] } }
@@ -1020,7 +1043,9 @@ public struct ProcessingProgressSnapshot: Equatable, Sendable {
         case .started: state = .current
         case nil:
             // Older start/end-only producers report the two model sources independently.
-            state = station == .diarization && event.total > 0 && event.completed == event.total ? .completed : .current
+            let legacyCompletion = station == .diarization && (pipeline == nil || pipeline?.diarizationModel == .nemotron) &&
+                event.total > 0 && event.completed == event.total
+            state = legacyCompletion ? .completed : .current
         }
         if state == .completed, warningsByStation[station] != nil { state = .warning }
         if station == .saving { states[station] = .current; return }

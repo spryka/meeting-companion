@@ -211,13 +211,13 @@ public enum Transcription {
 
     public static func run(
         recording: URL,
-        parakeet: Bool = false,
+        pipeline: RecognitionPipeline = .gigaamV3,
         echoCancellation: Bool = false,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)? = nil
     ) async throws -> URL {
         try await Task.detached { try RecordingPaths.requireStandardLayout(recording) }.value
         let process = try makeProcess(arguments: ["--recording", "--offline"] +
-            (parakeet ? ["--parakeet"] : []) +
+            ["--pipeline", pipeline.rawValue] +
             (echoCancellation ? ["--echo-cancel"] : []) + [recording.path])
         let runner = SubprocessRunner(process: process)
 
@@ -298,11 +298,11 @@ public enum Transcription {
     public static func checkDependencies(
         prepare: Bool = false,
         availability: Bool = false,
-        parakeet: Bool = false,
+        pipeline: RecognitionPipeline = .gigaamV3,
         onOutput: (@Sendable (String) -> Void)? = nil
     ) async throws -> (output: String, succeeded: Bool) {
         let process = try makeProcess(arguments: [prepare ? "--prepare" : availability ? "--availability" : "--check"] +
-            (parakeet ? ["--parakeet"] : []))
+            ["--pipeline", pipeline.rawValue])
         let runner = SubprocessRunner(process: process)
 
         return try await withTaskCancellationHandler {

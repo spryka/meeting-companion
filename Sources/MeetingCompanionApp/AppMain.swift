@@ -138,7 +138,22 @@ final class RecorderViewModel: ObservableObject {
     )!
     nonisolated private static let manualVoicePolicy = VoiceProfileUpdatePolicy(id: "manual-v1-agreement-0.60", minimumAgreement: 0.6)
     private static let voiceGenerationKey = "localVoiceIdentityGeneration"
-    @Published private(set) var voiceModelStatus: VoiceModelStatus = .unchecked
+    @Published private(set) var voiceModelStatus: VoiceModelStatus = .unchecked {
+        didSet {
+            let finishedPreparation = oldValue == .preparing && voiceModelStatus != .preparing
+            if recognitionPipeline == .multilingualV2RuEnEDIAR {
+                if finishedPreparation {
+                    invalidateTranscriptionReadiness()
+                    return
+                }
+                if case .unavailable = voiceModelStatus, transcriptionReady || automaticModelCheck {
+                    invalidateTranscriptionReadiness()
+                    return
+                }
+            }
+            if finishedPreparation { checkDependenciesAfterAttachment() }
+        }
+    }
     @Published private(set) var voiceCatalogueUpdate = 0
 
     private func voiceCatalogueDidChange() { voiceCatalogueUpdate &+= 1 }
@@ -479,7 +494,11 @@ final class RecorderViewModel: ObservableObject {
             refreshMeetingSelection()
         }
     }
-    @Published var isBusy = false
+    @Published var isBusy = false {
+        didSet {
+            if oldValue && !isBusy { checkDependenciesAfterAttachment() }
+        }
+    }
     @Published var isRecording = false { didSet { updateLevelVisibility() } }
     @Published var recordingSaveError: String?
     @Published private(set) var microphoneMuted = false
@@ -527,16 +546,12 @@ final class RecorderViewModel: ObservableObject {
     @Published private var processingDetailsHandoff: (recording: URL, jobID: UUID?)?
     @Published private(set) var transcriptionWarnings: [String] = []
     @Published private(set) var lastRecordingTitle = "Запись встречи"
-    @Published var improveTerms: Bool {
+    @Published var recognitionPipeline: RecognitionPipeline {
         didSet {
-            defaults.set(improveTerms, forKey: "improveTechnicalTerms")
-            transcriptionReady = false
-            let selected = improveTerms
-            Task {
-                let result = try? await Transcription.checkDependencies(availability: true, parakeet: selected)
-                guard improveTerms == selected else { return }
-                transcriptionReady = result?.succeeded ?? false
-            }
+            guard recognitionPipeline != oldValue else { return }
+            processingService.selectRecognitionPipeline(recognitionPipeline)
+            defaults.set(recognitionPipeline.rawValue, forKey: "recognitionPipeline")
+            invalidateTranscriptionReadiness()
         }
     }
     @Published var echoCancellation: Bool {
@@ -624,11 +639,12 @@ final class RecorderViewModel: ObservableObject {
     @Published private(set) var transcriptionState: TranscriptionState = .idle
     @Published var transcriptionJobs = 0
     @Published private(set) var voiceJobs = 0
-    @Published var transcriptionReady: Bool {
-        didSet { defaults.set(transcriptionReady, forKey: "transcriptionPrepared") }
-    }
+    @Published var transcriptionReady = false
     var transcriptionStatus: String {
         if let url = lastFileURL, let entry = history.entry(url), [.queued, .saving].contains(entry.phase) { return entry.status + "…" }
+        if case .running(let progress?) = transcriptionState, let pipeline = capsuleProgress?.pipeline {
+            return progress.text(recognitionModel: pipeline.recognitionModel, diarizationModel: pipeline.diarizationModel)
+        }
         return transcriptionState.text
     }
     @Published var captureBackend: AudioCaptureBackend {
@@ -642,14 +658,20 @@ final class RecorderViewModel: ObservableObject {
     @Published var diagnosticAccess: [RecorderDiagnostics.Access] = []
     @Published var diagnosticReport = ""
     @Published private var localDiagnosticRunning = false
+    private var modelCheckID: UUID?
+    private var automaticModelCheck = false
     @Published private var preparationState: ProcessingService.PreparationState = .idle
     var diagnosticRunning: Bool { localDiagnosticRunning || preparationState != .idle }
     var canChangeTranscriptionModels: Bool {
-        voiceModelStatus != .preparing && !diagnosticRunning && !isRecording && !isBusy && transcriptionJobs == 0
+        sessionAttached && processingAttached && !sessionStopping && voiceModelStatus != .preparing &&
+            !diagnosticRunning && !isRecording && !isBusy && transcriptionJobs == 0 && voiceJobs == 0
+    }
+    var canSelectRecognitionPipeline: Bool {
+        !isResettingCache && (!localDiagnosticRunning || automaticModelCheck) && preparationState != .preparing
     }
     var diagnosticStatusText: String {
         if isResettingCache { return "Сброс кэша…" }
-        if diagnosticRunning { return preparationState == .preparing ? "Скачивание и проверка моделей…" : "Проверка моделей…" }
+        if modelCheckID != nil { return preparationState == .preparing ? "Скачивание и проверка моделей…" : "Проверка моделей…" }
         return transcriptionReady ? "Готово" : "Требуется проверка или подготовка"
     }
     @Published private(set) var lastTerminalSummary: String?
@@ -688,8 +710,6 @@ final class RecorderViewModel: ObservableObject {
     private var shouldCheckDependenciesAfterAttachment = false
     @Published private(set) var isResettingCache = false
     @Published var diagnosticStartedAt: Date?
-    @Published var preparationProgress: RecorderDiagnostics.PreparationProgress?
-    private var progressProbeRunning = false
     @Published var errorMessage: String?
     @Published var microphones: [MicrophoneDevice] = []
     @Published var selectedMicrophoneID: String {
@@ -860,9 +880,9 @@ final class RecorderViewModel: ObservableObject {
         let rootLock = OSAllocatedUnfairLock(initialState: initialOutputDirectory)
         self.libraryRootLock = rootLock
         self.outputDirectory = initialOutputDirectory
-        self.improveTerms = defaults.bool(forKey: "improveTechnicalTerms")
+        let pipeline = Self.loadRecognitionPipeline(from: defaults)
+        self.recognitionPipeline = pipeline
         self.echoCancellation = defaults.bool(forKey: "echoCancellation")
-        self.transcriptionReady = defaults.bool(forKey: "transcriptionPrepared")
         self.captureBackend = AudioCaptureBackend(rawValue: defaults.string(forKey: "captureBackend") ?? "") ?? .coreAudioTap
         self.selectedMicrophoneID = defaults.string(forKey: Self.selectedMicrophoneIDKey) ?? Self.defaultMicrophoneID
         self.calendar = MeetingCalendar(defaults: defaults, calendarCatalogProvider: calendarCatalogProvider)
@@ -901,6 +921,7 @@ final class RecorderViewModel: ObservableObject {
             }
         )
         self.processingService = proc
+        proc.selectRecognitionPipeline(pipeline)
         self.history = RecordingHistory(repository: repo)
         self.workspace.voiceIdentityActions = VoiceIdentityEditActions(
             people: { (try? profiles.catalogue.load().catalogue.people) ?? [] },
@@ -948,7 +969,7 @@ final class RecorderViewModel: ObservableObject {
             refreshMicrophones()
             refreshAccess()
             startTimer()
-            shouldCheckDependenciesAfterAttachment = !transcriptionReady
+            shouldCheckDependenciesAfterAttachment = true
         }
 
         let session = self.recordingSessionService
@@ -1020,7 +1041,6 @@ final class RecorderViewModel: ObservableObject {
 
     private func applyProcessingSnapshot(_ snapshot: ProcessingService.Snapshot) {
         latestProcessingSnapshot = snapshot
-        let isInitialAttachment = !processingAttached
         processingAttached = true
         defer { checkDependenciesAfterAttachment() }
         preparationState = snapshot.preparation
@@ -1029,9 +1049,6 @@ final class RecorderViewModel: ObservableObject {
         isAdmittingProcessing = !snapshot.admitting.isEmpty
         history.progress = snapshot.progress
         processingRoutes = snapshot.routes
-        if isInitialAttachment, snapshot.preparation != .idle {
-            diagnosticReport = snapshot.preparation == .preparing ? "Скачивание и проверка моделей…" : "Проверка транскрибации…"
-        }
         if !recordingCancelled, !isRecording, !sessionStarting, !sessionStopping,
            let job = snapshot.active ?? snapshot.queued.first ?? snapshot.admitting.first {
             cancelCapsuleDeadline()
@@ -1044,10 +1061,27 @@ final class RecorderViewModel: ObservableObject {
         }
     }
 
+    private func invalidateTranscriptionReadiness() {
+        transcriptionReady = false
+        modelCheckID = nil
+        diagnosticReport = ""
+        lastTerminalSummary = nil
+        shouldCheckDependenciesAfterAttachment = true
+        checkDependenciesAfterAttachment()
+    }
+
     private func checkDependenciesAfterAttachment() {
-        guard sessionAttached, processingAttached, shouldCheckDependenciesAfterAttachment else { return }
+        guard shouldCheckDependenciesAfterAttachment, canChangeTranscriptionModels else { return }
         shouldCheckDependenciesAfterAttachment = false
-        Task { await checkTranscription(prepare: false) }
+        Task { await checkTranscription(prepare: false, automatic: true) }
+    }
+
+    static func loadRecognitionPipeline(from defaults: UserDefaults) -> RecognitionPipeline {
+        if let stored = defaults.string(forKey: "recognitionPipeline"),
+           let pipeline = RecognitionPipeline(rawValue: stored) { return pipeline }
+        let pipeline: RecognitionPipeline = defaults.bool(forKey: "improveTechnicalTerms") ? .gigaamV3Parakeet : .gigaamV3
+        defaults.set(pipeline.rawValue, forKey: "recognitionPipeline")
+        return pipeline
     }
 
     private func resumeVoiceLearning(in root: URL) {
@@ -1094,11 +1128,6 @@ final class RecorderViewModel: ObservableObject {
                 }
             }
         case .persistenceWarning(let job, let warning): history.reportError(warning, recording: job.recordingURL)
-        case .dependenciesChecked(let output, let succeeded):
-            transcriptionReady = succeeded
-            let summary = succeeded ? "Транскрибация готова." : "Проверка транскрибации не пройдена."
-            lastTerminalSummary = summary
-            diagnosticReport = output + "\n" + summary
         }
     }
 
@@ -1296,7 +1325,6 @@ final class RecorderViewModel: ObservableObject {
             if let resetOperation { try resetOperation(directory, recordings) }
             else { try RecorderDiagnostics.resetCache(in: directory, recordings: recordings) }
             voiceModelStatus = .unchecked
-            preparationProgress = nil
             transcriptionState = .idle
             let summary = "Кэш сброшен. Нажмите «Скачать модели» перед транскрибацией."
             lastTerminalSummary = summary
@@ -1313,34 +1341,72 @@ final class RecorderViewModel: ObservableObject {
         await performCacheReset()
     }
 
-    func checkTranscription(prepare: Bool) async {
-        guard sessionAttached, processingAttached, !sessionStopping, canChangeTranscriptionModels else { return }
+    func checkTranscription(prepare: Bool, automatic: Bool = false) async {
+        guard canChangeTranscriptionModels else {
+            if automatic { shouldCheckDependenciesAfterAttachment = true }
+            return
+        }
+        let pipeline = recognitionPipeline
+        let checkID = UUID()
+        modelCheckID = checkID
+        shouldCheckDependenciesAfterAttachment = false
+        transcriptionReady = false
         lastTerminalSummary = nil
         localDiagnosticRunning = true
+        automaticModelCheck = automatic
         diagnosticStartedAt = Date()
-        defer { localDiagnosticRunning = false; diagnosticStartedAt = nil; preparationProgress = nil }
+        defer {
+            if modelCheckID == checkID { modelCheckID = nil }
+            localDiagnosticRunning = false
+            automaticModelCheck = false
+            diagnosticStartedAt = nil
+            checkDependenciesAfterAttachment()
+        }
         refreshAccess()
         diagnosticReport = "Проверка папки записей…"
         do {
             let directory = outputDirectory
             try await Task.detached { try RecorderDiagnostics.checkFolder(directory) }.value
+            guard modelCheckID == checkID else { return }
             diagnosticReport = "Папка записей: OK\n" +
                 (prepare ? "Проверка локальных моделей перед скачиванием…" : "Проверка файлов моделей по SHA-256…")
             let result = try await processingService.checkOrPrepareDependencies(
                 prepare: prepare,
-                parakeet: improveTerms
+                pipeline: pipeline,
+                availability: automatic
             ) { [weak self] output in
                 Task { @MainActor in
-                    guard let self, self.diagnosticRunning else { return }
+                    guard let self, self.modelCheckID == checkID else { return }
                     self.diagnosticReport = "Папка записей: OK\n" + output
                 }
             }
+            guard modelCheckID == checkID else { return }
+            modelCheckID = nil
             transcriptionReady = result.succeeded
-            let summary = result.succeeded ? "Транскрибация готова." : "Не удалось подготовить транскрибацию. Подробности выше."
+            let summary: String
+            if result.succeeded {
+                summary = "Транскрибация готова."
+            } else {
+                let failure = prepare ? "Не удалось подготовить модели." : "Не удалось проверить модели."
+                let prefixes = ["Error: ", "Error preparing models: "]
+                let detail = result.output.split(whereSeparator: \.isNewline).reversed().lazy.compactMap { line -> String? in
+                    guard let prefix = prefixes.first(where: { line.hasPrefix($0) }) else { return nil }
+                    return String(line.dropFirst(prefix.count))
+                }.first
+                summary = [failure, detail].compactMap { $0 }.joined(separator: " ")
+            }
             lastTerminalSummary = summary
             diagnosticReport = "Папка записей: OK\n" + result.output + "\n" + summary
             calendar.refresh()
+        } catch ProcessingService.PreparationError.busy where automatic {
+            if modelCheckID == checkID {
+                shouldCheckDependenciesAfterAttachment = true
+                diagnosticReport = "Проверка моделей начнётся после завершения текущей операции."
+            }
         } catch {
+            guard modelCheckID == checkID else { return }
+            modelCheckID = nil
+            transcriptionReady = false
             let errorText = "Ошибка: " + error.localizedDescription
             diagnosticReport = errorText
             lastTerminalSummary = errorText
@@ -1359,18 +1425,6 @@ final class RecorderViewModel: ObservableObject {
     func refreshAccess() {
         let access = accessProvider?() ?? RecorderDiagnostics.access(coreAudioTap: captureBackend == .coreAudioTap, captureCheck: captureCheck)
         if access != diagnosticAccess { diagnosticAccess = access }
-    }
-
-    func refreshPreparationProgress() {
-        guard diagnosticRunning, !progressProbeRunning else { return }
-        progressProbeRunning = true
-        Task {
-            defer { progressProbeRunning = false }
-            let progress = await Task.detached(priority: .utility) {
-                RecorderDiagnostics.preparationProgress(in: self.appDataDirectory)
-            }.value
-            if diagnosticRunning && preparationProgress != progress { preparationProgress = progress }
-        }
     }
 
     func transcribeLastRecording() {
@@ -1527,7 +1581,7 @@ final class RecorderViewModel: ObservableObject {
         }
         let voicePolicy = voiceIdentityEnabled ? voiceMatchPolicy : nil
         let settings = ProcessingJobSettings(
-            parakeet: improveTerms,
+            pipeline: nil,
             echoCancellation: echoCancellation,
             voiceMatchPolicy: voicePolicy,
             voiceFeatureGeneration: voicePolicy != nil ? voiceLearning.featureGeneration : nil

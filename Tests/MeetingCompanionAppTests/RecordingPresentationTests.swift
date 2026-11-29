@@ -54,9 +54,9 @@ private final class SyntheticTrash: @unchecked Sendable {
 }
 
 private struct PresentationRunner: TranscriptionRunnerProtocol {
-    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL { recording.appendingPathExtension("txt") }
 }
 private struct PresentationExporter: AudioExporterProtocol {

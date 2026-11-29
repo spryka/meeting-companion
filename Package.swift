@@ -72,6 +72,7 @@ let package = Package(
                 .product(name: "MLXNN", package: "mlx-swift"),
                 .product(name: "MLXFast", package: "mlx-swift")
             ],
+            resources: [.copy("EDIAR/Resources/ediar-mel80.f32")],
             linkerSettings: [
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("Accelerate")

@@ -50,18 +50,21 @@ public struct TranscriptionProgress: Decodable, Equatable, Sendable {
         total > 0 ? Double(completed) / Double(total) : nil
     }
 
-    public var text: String {
+    public var text: String { text(recognitionModel: nil) }
+
+    public func text(recognitionModel: String? = nil, diarizationModel: DiarizationModel? = nil) -> String {
         let label: String
         switch stage {
         case .audio: label = "Сборка аудио"
         case .mix: label = "Подготовка аудио плеера"
         case .publication: label = "Публикация результата"
         case .echo: label = "Подавление эха"
-        case .gigaam: label = "Распознавание GigaAM"
+        case .gigaam: label = "Распознавание \(recognitionModel ?? "GigaAM")"
         case .parakeet: label = "Распознавание Parakeet"
         case .correction: label = "Уточнение терминов"
         case .warning: label = warning ?? "Предупреждение"
-        case .diarization: label = "Разделение голосов"
+        case .diarization:
+            label = "Разделение голосов" + (diarizationModel.map { " \($0.title)" } ?? "")
         case .speakers: label = "Назначение голосов словам"
         case .merge: label = "Объединение дорожек"
         case .voices: label = "Определение голосов"
@@ -71,8 +74,11 @@ public struct TranscriptionProgress: Decodable, Equatable, Sendable {
             let count = stageFraction.map { " · \(Int($0 * 100))%" } ?? ""
             return label + source + count + "…"
         }
-        let unit = stage == .speakers ? "слов" : "окон"
-        let count = total > 1 ? " · \(completed)/\(total) \(unit)" : ""
+        let count = total > 1 ? " · \(completed)/\(total) \(countUnit)" : ""
         return label + source + count + "…"
+    }
+
+    public var countUnit: String {
+        stage == .speakers ? "слов" : "окон"
     }
 }

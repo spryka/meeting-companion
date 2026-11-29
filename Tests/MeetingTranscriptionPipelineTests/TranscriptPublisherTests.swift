@@ -251,7 +251,7 @@ struct TranscriptPublisherTests {
         let service = ProcessingService(transcriptionRunner: runner, audioExporter: PublicationExporter(), historyRepository: repo)
         let (stream, continuation) = AsyncStream<ProcessingService.Event>.makeStream()
         await service.addEventHandler { continuation.yield($0) }
-        let job = await service.enqueue(recordingURL: recording, settings: .init(parakeet: false, echoCancellation: false))
+        let job = await service.enqueue(recordingURL: recording, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         var returned: URL?
         var warning: String?
         for await event in stream {
@@ -287,9 +287,9 @@ private struct PublicationRunner: TranscriptionRunnerProtocol {
     let document: TranscriptDocument
     let kind: String
     let metadata: URL
-    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("", true) }
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         let result = try TranscriptPublisher(recordingDirectory: recording.deletingLastPathComponent()).publish(
             document: document, audioMixData: Data([2]), recordingStem: "meeting",

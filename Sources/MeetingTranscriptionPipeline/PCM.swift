@@ -38,7 +38,12 @@ public final class PCMReader: @unchecked Sendable {
     }
 
     public func next() throws -> [Float]? {
-        let n = min(block, count - decodedFrames)
+        try read(frames: min(block, count - decodedFrames))
+    }
+
+    // Reads from the current file position into the same bounded buffer.
+    func read(frames n: Int) throws -> [Float]? {
+        guard (0...bufferCapacity).contains(n) else { throw PipelineAudioError("invalid PCM read size") }
         if n == 0 { return nil }
         maxReadFrames = max(maxReadFrames, n)
         try file.read(into: buffer, frameCount: AVAudioFrameCount(n))

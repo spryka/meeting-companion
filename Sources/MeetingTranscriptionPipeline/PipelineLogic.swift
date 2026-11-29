@@ -26,10 +26,28 @@ public enum PipelineLogic {
             result[result.count - 1].text += token.piece.replacingOccurrences(of: "\u{2581}", with: " ")
             result[result.count - 1].end = max(result.last!.end, until)
         }
-        let lower = start == 0 ? 0 : start + 0.5
-        let upper = last ? end + 0.1 : start + 24.5
         return result.map { var w = $0; w.text = w.text.trimmingCharacters(in: .whitespaces); return w }
-            .filter { !$0.text.isEmpty && lower <= $0.start && $0.start < upper }
+            .filter { !$0.text.isEmpty && ownsWordStart($0.start, windowStart: start, end: end, last: last) }
+    }
+
+    static func placeWindowWords(_ words: [PipelineWord], start: Double, end: Double, last: Bool) throws -> [PipelineWord] {
+        var previousStart = 0.0
+        return try words.compactMap { word in
+            guard word.start.isFinite, word.end.isFinite, word.start >= previousStart,
+                  word.end >= word.start, word.end <= end - start + 0.000_001 else {
+                throw PipelineError("Некорректный таймкод слова Multilingual-v2")
+            }
+            previousStart = word.start
+            let at = start + word.start
+            guard ownsWordStart(at, windowStart: start, end: end, last: last) else { return nil }
+            return PipelineWord(start: at, end: min(end, start + word.end), text: word.text)
+        }
+    }
+
+    private static func ownsWordStart(_ time: Double, windowStart: Double, end: Double, last: Bool) -> Bool {
+        let lower = windowStart == 0 ? 0 : windowStart + 0.5
+        let upper = last ? end + 0.1 : windowStart + 24.5
+        return lower <= time && time < upper
     }
 
     public static func windows(_ samples: Int) -> [Range<Int>] {

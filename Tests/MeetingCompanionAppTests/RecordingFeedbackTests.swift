@@ -10,9 +10,9 @@ private final class FeedbackRunner: TranscriptionRunnerProtocol, @unchecked Send
     private var continuation: CheckedContinuation<Void, Never>?
     private var progress: (@Sendable (TranscriptionProgress) -> Void)?
     var waiting: Bool { lock.withLock { continuation != nil } }
-    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         await withCheckedContinuation { continuation in
             lock.withLock { self.continuation = continuation; progress = onProgress }

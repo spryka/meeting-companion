@@ -767,11 +767,6 @@ struct ProcessingDetailsView: View {
     let entry: RecordingEntry
     let retry: () -> Void
 
-    static func fraction(for progress: TranscriptionProgress) -> Double? {
-        guard progress.state == nil, [.echo, .gigaam, .speakers, .parakeet].contains(progress.stage) else { return nil }
-        return progress.stageFraction
-    }
-
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
@@ -836,14 +831,15 @@ struct ProcessingDetailsView: View {
                 .font(.system(size: 12)).foregroundStyle(ODColors.muted)
             Text(phaseTitle)
                 .font(.system(size: 24, weight: .semibold)).foregroundStyle(ODColors.ink)
-            if let model = snapshot.current?.model { Text(model).font(.system(size: 14)).foregroundStyle(ODColors.muted) }
+            if let model = snapshot.currentModel { Text(model).font(.system(size: 14)).foregroundStyle(ODColors.muted) }
             if snapshot.current?.hasSources == true, let channel = snapshot.local?.channel {
                 Text(channel == "host" ? "Микрофон · дорожка 1 из 2" : "Системный звук · дорожка 2 из 2")
                     .font(.system(size: 13)).foregroundStyle(ODColors.muted)
             }
             if let fraction = snapshot.localFraction, let local = snapshot.local {
+                let unit = local.countUnit
                 HStack {
-                    Text(local.stage == .echo ? "Обработано кадров аудио" : "\(local.completed) из \(local.total) \(local.stage == .speakers ? "слов" : "окон")")
+                    Text(local.stage == .echo ? "Обработано кадров аудио" : "\(local.completed) из \(local.total) \(unit)")
                     Spacer()
                     Text("\(Int(fraction * 100))%")
                 }.font(.system(size: 13)).foregroundStyle(ODColors.muted)

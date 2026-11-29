@@ -4,34 +4,34 @@ import MeetingCompanionApplication
 import MeetingCompanionPlatform
 
 final class CLITranscriptionRunner: TranscriptionRunnerProtocol, Sendable {
-    func checkDependencies(availability: Bool, parakeet: Bool) async throws -> Bool {
-        let result = try await Transcription.checkDependencies(availability: availability, parakeet: parakeet)
+    func checkDependencies(availability: Bool, pipeline: RecognitionPipeline) async throws -> Bool {
+        let result = try await Transcription.checkDependencies(availability: availability, pipeline: pipeline)
         return result.succeeded
     }
 
     func checkDependenciesWithOutput(
         prepare: Bool,
         availability: Bool,
-        parakeet: Bool,
+        pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?
     ) async throws -> (output: String, succeeded: Bool) {
         try await Transcription.checkDependencies(
             prepare: prepare,
             availability: availability,
-            parakeet: parakeet,
+            pipeline: pipeline,
             onOutput: onOutput
         )
     }
 
     func run(
         recording: URL,
-        parakeet: Bool,
+        pipeline: RecognitionPipeline,
         echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?
     ) async throws -> URL {
         try await Transcription.run(
             recording: recording,
-            parakeet: parakeet,
+            pipeline: pipeline,
             echoCancellation: echoCancellation,
             onProgress: onProgress
         )

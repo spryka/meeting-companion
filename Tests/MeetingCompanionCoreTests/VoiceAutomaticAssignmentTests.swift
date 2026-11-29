@@ -8,10 +8,10 @@ private struct MockAutoAssignWorker: TranscriptionRunnerProtocol, VoiceEmbedding
     let handler: @Sendable (VoiceEmbeddingProtocol.Request) throws -> VoiceEmbeddingProtocol.Response
 
     func checkDependenciesWithOutput(
-        prepare: Bool, availability: Bool, parakeet: Bool, onOutput: (@Sendable (String) -> Void)?
+        prepare: Bool, availability: Bool, pipeline: RecognitionPipeline, onOutput: (@Sendable (String) -> Void)?
     ) async throws -> (output: String, succeeded: Bool) { throw TranscriptEditsError.notImplemented }
 
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
              onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         throw TranscriptEditsError.notImplemented
     }

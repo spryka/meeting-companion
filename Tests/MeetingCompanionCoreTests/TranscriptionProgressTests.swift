@@ -3,6 +3,19 @@ import Testing
 @testable import MeetingCompanionCore
 
 struct TranscriptionProgressTests {
+    @Test func recognitionModelLabelPreservesSourceAndCounts() {
+        let progress = TranscriptionProgress(stage: .gigaam, channel: "remote", completed: 12, total: 40)
+        #expect(progress.text(recognitionModel: RecognitionPipeline.multilingualV2RuEn.title) ==
+                "Распознавание GigaAM Multilingual-v2 ru-en · системный звук · 12/40 окон…")
+        #expect(progress.text == "Распознавание GigaAM · системный звук · 12/40 окон…")
+    }
+
+    @Test func ediarReportsSourceWithoutASyntheticFraction() {
+        let progress = TranscriptionProgress(stage: .diarization, channel: "remote", completed: 0, total: 0, state: .started)
+        #expect(progress.text(diarizationModel: .ediar) == "Разделение голосов eDIAR · системный звук…")
+        #expect(progress.stageFraction == nil)
+    }
+
     @Test func processingWireLifecycleValidation() throws {
         for stage in ["audio", "mix", "publication", "gigaam"] {
             let line = "MEETING_PROGRESS {\"stage\":\"\(stage)\",\"completed\":0,\"total\":0,\"state\":\"started\"}"

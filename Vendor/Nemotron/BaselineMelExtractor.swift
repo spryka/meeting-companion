@@ -17,7 +17,7 @@ final class BaselineMelExtractor {
         eval(self.window, self.filters)
     }
 
-    func extract(_ samples: [Float]) -> ([Float], Int) {
+    func extract(_ samples: [Float], checkCancel: () throws -> Void) throws -> ([Float], Int) {
         let count = samples.count / 160
         guard count > 0 else { return ([], 0) }
         let audio = MLXArray(samples)
@@ -28,6 +28,7 @@ final class BaselineMelExtractor {
         var result: [Float] = []
         result.reserveCapacity(count * 128)
         for start in stride(from: 0, to: count, by: 1024) {
+            try checkCancel()
             autoreleasepool {
                 let ids = MLXArray(Int32(start)..<Int32(min(start + 1024, count)))
                 let positions = ids.reshaped(-1, 1) * 160 + MLXArray(Int32(0)..<512).reshaped(1, -1) - 256

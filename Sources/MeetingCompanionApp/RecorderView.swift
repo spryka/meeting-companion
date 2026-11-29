@@ -49,14 +49,19 @@ struct FullRecorderView: View {
         ODDialog(title: "Новая запись", close: { viewModel.mainPage = .history }) {
             Text("Выбери встречу и источник звука. После остановки запись появится в библиотеке.")
                 .font(.system(size: 14)).foregroundStyle(ODColors.muted)
-                if viewModel.diagnosticRunning || !viewModel.transcriptionReady {
-                    Section("Подготовка транскрибации") {
-                        Text(viewModel.diagnosticRunning ? "Идёт проверка или загрузка…" : "Сначала скачайте модели для распознавания речи")
-                            .font(.headline)
+                Section("Транскрибация") {
+                    Text(viewModel.recognitionPipeline.title)
+                        .font(.headline)
+                    Text(viewModel.diagnosticStatusText)
+                    if viewModel.diagnosticRunning || !viewModel.transcriptionReady {
+                        if let summary = viewModel.diagnosticSummary {
+                            Text(summary).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         Text("Нажмите «Скачать модели»: приложение скачает и проверит необходимые веса моделей. Нужен интернет; подготовка может занять несколько минут, при медленном соединении — дольше. Затем распознавание работает офлайн.")
                             .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        if viewModel.improveTerms {
+                        if viewModel.recognitionPipeline.usesParakeet {
                             Text("Включено улучшение терминов: дополнительно загрузится Parakeet, около 740 МБ.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -66,7 +71,7 @@ struct FullRecorderView: View {
                                 await viewModel.checkTranscription(prepare: true)
                             } }
                                 .buttonStyle(.borderedProminent)
-                                .disabled(viewModel.diagnosticRunning || viewModel.isBusy || viewModel.isRecording || viewModel.transcriptionJobs > 0)
+                                .disabled(!viewModel.canChangeTranscriptionModels)
                             Button("Настройки…", action: showSettings)
                         }
                         if !viewModel.diagnosticReport.isEmpty {

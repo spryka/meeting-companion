@@ -26,9 +26,10 @@ func printHelp() {
       --help, -h              Show this help message
 
     Options:
-      --model-root <path>     Directory containing model subdirectories (gigaam, nemotron, parakeet)
+      --model-root <path>     Directory containing local assets for the selected pipeline
       --source-root <path>    Source directory with verified models for initial preparation
-      --parakeet              Enable Parakeet phonetic cascade
+      --pipeline <id>        Select recognition pipeline (\(RecognitionPipeline.allCases.map(\.rawValue).joined(separator: ", ")))
+      --parakeet              Legacy alias for --pipeline gigaam-v3-parakeet
       --echo-cancel           Enable WebRTC AEC3 echo cancellation on microphone
       --result-id <id>        Explicit resultID for the transcript version
     """
@@ -61,7 +62,8 @@ do {
         return nil
     }()
 
-    var parakeet = false
+    var legacyParakeet = false
+    var selectedPipeline: RecognitionPipeline?
     var echoCancel = false
     var checkOnly = false
     var prepareOnly = false
@@ -79,8 +81,16 @@ do {
             // Standard mode flags passed by platform runner
             idx += 1
         case "--parakeet":
-            parakeet = true
+            legacyParakeet = true
             idx += 1
+        case "--pipeline":
+            guard selectedPipeline == nil, idx + 1 < rawArgs.count,
+                  let pipeline = RecognitionPipeline(rawValue: rawArgs[idx + 1]) else {
+                FileHandle.standardError.write(Data("Error: --pipeline requires one recognized pipeline ID\n".utf8))
+                exit(2)
+            }
+            selectedPipeline = pipeline
+            idx += 2
         case "--echo-cancel":
             echoCancel = true
             idx += 1
@@ -131,8 +141,14 @@ do {
         }
     }
 
+    if selectedPipeline != nil && legacyParakeet {
+        FileHandle.standardError.write(Data("Error: use either --pipeline or --parakeet\n".utf8))
+        exit(2)
+    }
+    let pipeline = selectedPipeline ?? (legacyParakeet ? .gigaamV3Parakeet : .gigaamV3)
+
     if voiceOnly || checkVoice || prepareVoice {
-        guard !prepareOnly, !checkOnly, !parakeet, !echoCancel, explicitResultID == nil,
+        guard !prepareOnly, !checkOnly, !legacyParakeet, selectedPipeline == nil, !echoCancel, explicitResultID == nil,
               [voiceOnly, checkVoice, prepareVoice].filter({ $0 }).count == 1,
               positional.count == (voiceOnly ? 1 : 0) else {
             throw VoiceEmbeddingProtocol.Invalid.request
@@ -172,7 +188,7 @@ do {
             try ModelAssets.prepare(
                 modelRoot: modelRoot,
                 sourceRoot: sourceRoot,
-                parakeet: parakeet,
+                pipeline: pipeline,
                 allowDownload: true,
                 isCancelled: { interrupted != 0 },
                 onProgress: { msg in
@@ -180,26 +196,39 @@ do {
                     fflush(stdout)
                 }
             )
+            try PipelineRunner(modelRoot: modelRoot, pipeline: pipeline).verifyLocalLoad(checkCancel: checkCancel)
             print("Models prepared and verified in \(modelRoot.path)")
             exit(0)
         } catch {
+            try checkCancel()
             FileHandle.standardError.write(Data("Error preparing models: \(error.localizedDescription)\n".utf8))
             exit(1)
         }
     }
 
     if checkOnly {
-        let (ready, missing) = ModelAssets.checkAvailability(modelRoot: modelRoot, parakeet: parakeet, onProgress: { message in
+        let (ready, missing) = ModelAssets.checkAvailability(modelRoot: modelRoot, pipeline: pipeline,
+                                                            isCancelled: { interrupted != 0 }, onProgress: { message in
             fputs("\(message)\n", stdout)
             fflush(stdout)
         })
-        if ready {
-            print("All required models are present in \(modelRoot.path)")
-            exit(0)
-        } else {
-            let msg = "Missing required model files in \(modelRoot.path): " + missing.joined(separator: ", ") + "\n"
-            FileHandle.standardError.write(Data(msg.utf8))
-            exit(1)
+        try checkCancel()
+        guard ready else {
+            throw PipelineError("\(pipeline.title): missing required model files in \(modelRoot.path): " +
+                                missing.joined(separator: ", "))
+        }
+        try PipelineRunner(modelRoot: modelRoot, pipeline: pipeline).verifyLocalLoad(checkCancel: checkCancel)
+        print("All required models are present in \(modelRoot.path)")
+        exit(0)
+    }
+
+    func requireModels(at root: URL) throws {
+        let availability = ModelAssets.checkAvailability(modelRoot: root, pipeline: pipeline,
+                                                        isCancelled: { interrupted != 0 })
+        try checkCancel()
+        guard availability.ready else {
+            throw PipelineError("\(pipeline.title): подготовьте модели в настройках. " +
+                                availability.missingFiles.joined(separator: ", "))
         }
     }
 
@@ -223,9 +252,10 @@ do {
             exit(1)
         }
 
+        try requireModels(at: customModelRoot)
         let customRunner = PipelineRunner(
             modelRoot: customModelRoot,
-            parakeetEnabled: parakeet,
+            pipeline: pipeline,
             echoCancelEnabled: echoCancel
         )
 
@@ -273,9 +303,10 @@ do {
 
     // Resolve recording sources deterministically matching app contract
     let sources = try RecordingSourceResolver.resolve(recordingPath: recordingArg)
+    try requireModels(at: modelRoot)
     let runner = PipelineRunner(
         modelRoot: modelRoot,
-        parakeetEnabled: parakeet,
+        pipeline: pipeline,
         echoCancelEnabled: echoCancel
     )
     let resultID = explicitResultID ?? ("res_" + UUID().uuidString.prefix(8).lowercased())
