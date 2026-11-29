@@ -43,9 +43,9 @@ private actor Capsule24Runner: TranscriptionRunnerProtocol {
     private var continuation: CheckedContinuation<Void, Error>?
     private var progress: (@Sendable (TranscriptionProgress) -> Void)?
     var waiting: Bool { continuation != nil }
-    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         progress = onProgress
         try await withCheckedThrowingContinuation { continuation = $0 }
@@ -229,7 +229,7 @@ private actor Capsule28OpenGate {
             }
         }
         try manager.removeItem(at: failed)
-        _ = await svc.enqueue(recordingURL: failed, settings: .init(parakeet: false, echoCancellation: false),
+        _ = await svc.enqueue(recordingURL: failed, settings: .init(pipeline: .gigaamV3, echoCancellation: false),
                               stoppedCapture: SyntheticSavedCapture(outputURL: failed, fileSize: 0))
         try await settle { finished.withLock { $0 } }
         #expect(saved.withLock { $0.isEmpty })
@@ -240,7 +240,7 @@ private actor Capsule28OpenGate {
         let blockedFolder = blocked.deletingLastPathComponent()
         let blockedLock = TranscriptEditsRepository(recordingDirectory: blockedFolder).lockURL()
         try manager.createDirectory(at: blockedLock, withIntermediateDirectories: false)
-        _ = await svc.enqueue(recordingURL: new, settings: .init(parakeet: false, echoCancellation: false),
+        _ = await svc.enqueue(recordingURL: new, settings: .init(pipeline: .gigaamV3, echoCancellation: false),
                               stoppedCapture: SyntheticSavedCapture(outputURL: new))
         try await settle("Не удалена просроченная встреча") { !FileManager.default.fileExists(atPath: old.deletingLastPathComponent().path) }
         try await settle("Не удалены исходники") { !model.retentionRunning && !manager.fileExists(atPath: recent.path) }
@@ -263,7 +263,7 @@ private actor Capsule28OpenGate {
     }
 
     @Test func queuedProgressPresentationReportsWaiting() {
-        let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/queued/queued.m4a"), settings: .init(parakeet: true, echoCancellation: true))
+        let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/queued/queued.m4a"), settings: .init(pipeline: .gigaamV3Parakeet, echoCancellation: true))
         let snapshot = ProcessingProgressSnapshot(job: job)
         let details = ProcessingDetailsView(snapshot: snapshot, entry: RecordingEntry.load(recording: job.recordingURL), retry: {})
         #expect(snapshot.countText == "В очереди · 6 этапов")
@@ -290,7 +290,7 @@ private actor Capsule28OpenGate {
         let initial = try #require(model.showTranscript(url))
         #expect(await model.loadWorkspace(initial))
         #expect(model.workspace.current?.legacyText == "Synthetic previous committed text")
-        _ = await service.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false))
+        _ = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         try await settle { await runner.waiting }
         await runner.emit(.init(stage: .gigaam, channel: "host", completed: 1, total: 3))
         await runner.finish(failed: true)
@@ -463,7 +463,7 @@ private actor Capsule28OpenGate {
             try await settle { model.transcriptionJobs == 0 }
             return
         }
-        let job = await service.enqueue(recordingURL: url, settings: .init(parakeet: true, echoCancellation: true))
+        let job = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3Parakeet, echoCancellation: true))
         try await settle { await runner.waiting && model.capsuleProgress?.jobID == job.id && panel.isVisible }
         model.selectedHistoryURL = other
         model.echoCancellation = false
@@ -516,7 +516,7 @@ private actor Capsule28OpenGate {
         await runner.finish()
         try await settle { model.transcriptionJobs == 0 && model.capsuleProgress?.terminal == true }
 
-        let retry = await service.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false))
+        let retry = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         try await settle { await runner.waiting && model.capsuleProgress?.jobID == retry.id }
         #expect(retry.id != job.id && model.showsProcessingCapsule)
         await runner.finish()
@@ -605,7 +605,7 @@ private actor Capsule28OpenGate {
         #expect(model.isResettingCache && model.diagnosticRunning && model.preventsTermination)
         var pending: Task<ProcessingJob, Never>?
         if scenario == "pending" || scenario == "running" {
-            pending = Task { await service.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false)) }
+            pending = Task { await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false)) }
             try await settle { await admission.waiting && model.isAdmittingProcessing }
             if scenario == "running" {
                 await admission.open()
@@ -617,10 +617,9 @@ private actor Capsule28OpenGate {
         } else if scenario == "foreign" { model.workspace.externalModal = true }
         else if scenario == "cancelled" { reset.cancel() }
         model.diagnosticReport = "KEEP_CURRENT_FEEDBACK"
-        model.preparationProgress = .init(bytes: 12, fileCount: 2)
         model.recordingSaveError = "KEEP_CAPTURE_FEEDBACK"
         let state = model.transcriptionState, progress = model.history.progress[url]
-        let preparation = model.preparationProgress, visible = model.showsRecordingCapsule
+        let visible = model.showsRecordingCapsule
         await confirmation.open()
         await reset.value
         #expect(!model.isResettingCache)
@@ -630,7 +629,7 @@ private actor Capsule28OpenGate {
         } else {
             #expect(resets.withLock { $0 } == 0 && model.transcriptionReady)
             #expect(model.transcriptionState == state && model.history.progress[url] == progress)
-            #expect(model.preparationProgress == preparation && model.diagnosticReport == "KEEP_CURRENT_FEEDBACK")
+            #expect(model.diagnosticReport == "KEEP_CURRENT_FEEDBACK")
             #expect(model.recordingSaveError == "KEEP_CAPTURE_FEEDBACK" && model.showsRecordingCapsule == visible)
         }
         if scenario == "pending" {
@@ -957,13 +956,20 @@ private actor Capsule28OpenGate {
     }
 
     @Test func capsule24NativeProgressUsesCurrentStageWithoutOptionalSteps() throws {
+        let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/progress.m4a"),
+                                settings: .init(pipeline: .gigaamV3, echoCancellation: false))
+        func fraction(for progress: TranscriptionProgress) -> Double? {
+            var snapshot = ProcessingProgressSnapshot(job: job)
+            snapshot.receive(progress, jobID: job.id)
+            return snapshot.localFraction
+        }
         let native = try #require(TranscriptionProgress(line: Data("MEETING_PROGRESS {\"stage\":\"gigaam\",\"channel\":\"remote\",\"completed\":52,\"total\":153}".utf8)))
-        #expect(ProcessingDetailsView.fraction(for: native) == native.stageFraction)
+        #expect(fraction(for: native) == native.stageFraction)
         let unknown = try #require(TranscriptionProgress(line: Data("MEETING_PROGRESS {\"stage\":\"gigaam\",\"completed\":0,\"total\":0}".utf8)))
-        #expect(ProcessingDetailsView.fraction(for: unknown) == nil)
+        #expect(fraction(for: unknown) == nil)
         let optional = TranscriptionProgress(stage: .gigaam, completed: 52, total: 153, step: 2, steps: 7)
-        #expect(ProcessingDetailsView.fraction(for: optional) == native.stageFraction)
-        #expect(ProcessingDetailsView.fraction(for: .init(stage: .warning, completed: 0, total: 1, warning: "synthetic")) == nil)
+        #expect(fraction(for: optional) == native.stageFraction)
+        #expect(fraction(for: .init(stage: .warning, completed: 0, total: 1, warning: "synthetic")) == nil)
     }
 
     @Test func capsule24RealQueuedRetryRejectsOldDeadline() async throws {
@@ -1108,26 +1114,38 @@ private struct Exporter: AudioExporterProtocol {
     func exportMixedAudio(from inputs: [URL], to output: URL) async throws {}
 }
 private struct Runner: TranscriptionRunnerProtocol {
-    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) {
         try await Task.sleep(for: .seconds(30)); return ("checked", true)
     }
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         try await Task.sleep(for: .seconds(30)); return recording
     }
 }
 private actor DiagnosticRunner: TranscriptionRunnerProtocol {
     private var continuation: CheckedContinuation<Void, Never>?
+    private var rejectsFirstCheck: Bool
+    private let response: (output: String, succeeded: Bool)
     var waiting: Bool { continuation != nil }
+    private(set) var checks: [RecognitionPipeline] = []
+    init(rejectsFirstCheck: Bool = false, response: (String, Bool) = ("Все файлы проверены.", true)) {
+        self.rejectsFirstCheck = rejectsFirstCheck
+        self.response = response
+    }
     func finish() { continuation?.resume(); continuation = nil }
-    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) {
+        checks.append(pipeline)
+        if rejectsFirstCheck {
+            rejectsFirstCheck = false
+            throw ProcessingService.PreparationError.busy
+        }
         onOutput?("Проверка файла 2/10: gigaam/weights.fp16.safetensors (SHA-256)…")
         await withCheckedContinuation { continuation = $0 }
-        return ("Все файлы проверены.", true)
+        return response
     }
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL { recording }
 }
 private struct Capture: AudioCaptureControllerProtocol {
@@ -1142,9 +1160,9 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
     private var progress: (@Sendable (TranscriptionProgress) -> Void)?
     var started: Bool { progress != nil }
     func emit(_ value: TranscriptionProgress) { progress?(value) }
-    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         progress = onProgress
         defer { progress = nil }
@@ -1388,7 +1406,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         await model.history.synchronize()
         for _ in 0..<500 { if model.isAttached { break }; try await Task.sleep(for: .milliseconds(1)) }
         for _ in 0..<2 { // ordinary enqueue and subsequent retry use the same production snapshots
-            let job = await processing.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false))
+            let job = await processing.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
             for _ in 0..<500 { if await runner.started { break }; try await Task.sleep(for: .milliseconds(1)) }
             let progress = TranscriptionProgress(stage: .gigaam, completed: 1, total: 3)
             await runner.emit(progress)
@@ -1651,7 +1669,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         try sources(in: jobRoot)
         let jobURL = jobRoot.appendingPathComponent("meeting.m4a")
         _ = repository.put(RecordingEntry.load(recording: jobURL))
-        let job = await processing.enqueue(recordingURL: jobURL, settings: .init(parakeet: false, echoCancellation: false))
+        let job = await processing.enqueue(recordingURL: jobURL, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         let model = isolatedRecorderModel(sessionService: captureService, processingService: processing, historyRepository: repository, defaults: defaults, startBackgroundServices: false)
         let url = root.appendingPathComponent("meeting.m4a")
         let editor = try await model.workspace.open(recordingURL: url, title: "Current")
@@ -2074,7 +2092,9 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         let runner = DiagnosticRunner()
         let service = ProcessingService(transcriptionRunner: runner, audioExporter: Exporter())
         defaults.set([String](), forKey: "meetingCalendarIDs")
+        defaults.set(true, forKey: "transcriptionPrepared")
         let model = isolatedRecorderModel(processingService: service, defaults: defaults, startBackgroundServices: false)
+        #expect(!model.transcriptionReady, "Unscoped readiness from an earlier launch does not verify the selected pipeline")
         for _ in 0..<200 { if model.canResetCache { break }; try await Task.sleep(for: .milliseconds(5)) }
         let checking = Task { await model.checkTranscription(prepare: false) }
         for _ in 0..<200 { if await runner.waiting { break }; try await Task.sleep(for: .milliseconds(5)) }
@@ -2083,7 +2103,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         #expect(model.diagnosticStatusText == "Проверка моделей…")
         #expect(model.diagnosticSummary?.contains("weights.fp16.safetensors") == true)
         let job = await service.enqueue(recordingURL: root.appendingPathComponent("meeting.m4a"),
-            settings: .init(parakeet: false, echoCancellation: false))
+            settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         for _ in 0..<100 { await Task.yield() }
         #expect(model.diagnosticReport.contains("weights.fp16.safetensors"), "Busy snapshots must not overwrite worker output")
         await service.cancel(jobID: job.id)
@@ -2096,6 +2116,102 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         #expect(!model.diagnosticRunning)
         #expect(model.diagnosticStatusText == "Готово")
         #expect(model.diagnosticSummary == "Транскрибация готова.")
+    }
+
+    @Test func recognitionPipelineMigratesTheLegacyToggleOnlyOnce() throws {
+        for (legacy, expected) in [(nil, RecognitionPipeline.gigaamV3), (false, .gigaamV3), (true, .gigaamV3Parakeet)] {
+            let suite = UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            if let legacy { defaults.set(legacy, forKey: "improveTechnicalTerms") }
+            #expect(RecorderViewModel.loadRecognitionPipeline(from: defaults) == expected)
+            #expect(defaults.string(forKey: "recognitionPipeline") == expected.rawValue)
+            for pipeline in RecognitionPipeline.allCases {
+                defaults.set(pipeline.rawValue, forKey: "recognitionPipeline")
+                #expect(RecorderViewModel.loadRecognitionPipeline(from: defaults) == pipeline)
+            }
+        }
+    }
+
+    @Test func readinessIgnoresAnEarlierCheckEvenAfterSwitchingBack() async throws {
+        let root = try fixtureRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(root.path, forKey: "recordingsDirectory")
+        defaults.set([String](), forKey: "meetingCalendarIDs")
+        let runner = DiagnosticRunner()
+        let service = ProcessingService(transcriptionRunner: runner, audioExporter: Exporter())
+        let model = isolatedRecorderModel(processingService: service, defaults: defaults, startBackgroundServices: false)
+        for _ in 0..<200 { if model.canResetCache { break }; try await Task.sleep(for: .milliseconds(5)) }
+        model.recognitionPipeline = .multilingualV2RuEnEDIAR
+        for _ in 0..<200 { if await runner.waiting { break }; try await Task.sleep(for: .milliseconds(5)) }
+        try #require(await runner.waiting)
+        #expect(model.canSelectRecognitionPipeline)
+        model.recognitionPipeline = .gigaamV3
+        model.recognitionPipeline = .multilingualV2RuEnEDIAR
+        await runner.finish()
+        for _ in 0..<200 { if await runner.checks.count == 2 { break }; try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await runner.checks == [.multilingualV2RuEnEDIAR, .multilingualV2RuEnEDIAR])
+        #expect(!model.transcriptionReady)
+        #expect(model.lastTerminalSummary == nil)
+        await runner.finish()
+        for _ in 0..<200 { if model.transcriptionReady { break }; try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.transcriptionReady)
+    }
+
+    @Test(arguments: [
+        "eDIAR: incompatible WeSpeaker model",
+        "GigaAM Multilingual-v2 ru-en + eDIAR: missing required model files in /synthetic/models: voice/model.safetensors (unsafe model file)"
+    ])
+    func ediarReadinessShowsFailureOutsideDetails(reason: String) async throws {
+        let root = try fixtureRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(root.path, forKey: "recordingsDirectory")
+        defaults.set([String](), forKey: "meetingCalendarIDs")
+        defaults.set(RecognitionPipeline.multilingualV2RuEnEDIAR.rawValue, forKey: "recognitionPipeline")
+        let runner = DiagnosticRunner(response: ("Проверка файла 8/8…\nError: " + reason + "\n", false))
+        let service = ProcessingService(transcriptionRunner: runner, audioExporter: Exporter())
+        let model = isolatedRecorderModel(processingService: service, defaults: defaults, startBackgroundServices: false)
+        for _ in 0..<200 where !model.canChangeTranscriptionModels { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.canChangeTranscriptionModels)
+        let check = Task { await model.checkTranscription(prepare: false) }
+        for _ in 0..<200 { if await runner.waiting { break }; try await Task.sleep(for: .milliseconds(5)) }
+        await runner.finish()
+        await check.value
+        #expect(!model.transcriptionReady)
+        #expect(model.diagnosticSummary == "Не удалось проверить модели. " + reason)
+    }
+
+    @Test func deferredReadinessRestartsWhenBusyClearsAndRetriesBusyAdmission() async throws {
+        let root = try fixtureRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(root.path, forKey: "recordingsDirectory")
+        defaults.set([String](), forKey: "meetingCalendarIDs")
+        let runner = DiagnosticRunner(rejectsFirstCheck: true)
+        let service = ProcessingService(transcriptionRunner: runner, audioExporter: Exporter())
+        let model = isolatedRecorderModel(processingService: service, defaults: defaults, startBackgroundServices: false)
+        for _ in 0..<200 { if model.canChangeTranscriptionModels { break }; try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.canChangeTranscriptionModels)
+        model.isBusy = true
+        model.recognitionPipeline = .gigaamV3Parakeet
+        #expect(!model.canChangeTranscriptionModels)
+        #expect(await runner.checks.isEmpty)
+        model.isBusy = false
+        for _ in 0..<200 { if await runner.waiting { break }; try await Task.sleep(for: .milliseconds(5)) }
+        try #require(await runner.waiting)
+        #expect(await runner.checks == [.gigaamV3Parakeet, .gigaamV3Parakeet])
+        #expect(model.lastTerminalSummary == nil)
+        await runner.finish()
+        for _ in 0..<200 { if model.transcriptionReady { break }; try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.transcriptionReady)
     }
 
     @Test func flatNeighboursCannotUseSharedStructuredResultOrMutateMetadata() async throws {
@@ -2206,7 +2322,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         let output = root.appendingPathComponent("meeting.m4a")
         let task: Task<Void, Never>?
         if activity != "recording" {
-            task = Task { _ = try? await processing.checkOrPrepareDependencies(prepare: activity == "preparing", parakeet: false) }
+            task = Task { _ = try? await processing.checkOrPrepareDependencies(prepare: activity == "preparing", pipeline: .gigaamV3) }
             while await processing.currentPreparationState == .idle { await Task.yield() }
         } else {
             task = nil
@@ -2523,7 +2639,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
             try sources(in: owned, stem: name)
             let url = owned.appendingPathComponent(name + ".m4a")
             try repo.putThrowing(RecordingEntry(recording: url, date: Date(), title: name, phase: .failed))
-            jobs.append(await processing.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false)))
+            jobs.append(await processing.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false)))
         }
         let model = isolatedRecorderModel(sessionService: RecordingSessionService(historyRepo: repo), processingService: processing,
             historyRepository: repo, defaults: defaults, startBackgroundServices: false)
@@ -2610,12 +2726,12 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         editor.updateDraftText("Manual correction")
         let service = ProcessingService(transcriptionRunner: Runner(), audioExporter: Exporter(), historyRepository: repo,
             retryAdmission: { _ in await editor.resolveForRetry() })
-        let blocked = await service.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false))
+        let blocked = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         #expect(await service.totalJobCount == 0)
         #expect(!state.isClosed && editor.hasUnsavedChanges)
         if choice == "save" { editor.saveTextEditing() }
         if choice == "discard" { editor.cancelTextDraft() }
-        let job = choice == "cancel" ? blocked : await service.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false))
+        let job = choice == "cancel" ? blocked : await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         let editsURL = root.appendingPathComponent("raw/transcripts/res_valid_parakeet_off/edits.json")
         if choice == "cancel" {
             #expect(!state.isClosed)
@@ -2854,6 +2970,68 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         #expect(model.canChangeTranscriptionModels)
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func ediarRechecksWhenVoiceSettingsChangesSharedAsset(initiallyReady: Bool) async throws {
+        actor SharedModelRunner: TranscriptionRunnerProtocol, VoiceEmbeddingRunnerProtocol {
+            var present: Bool
+            private(set) var eDIARChecks: Int = 0
+
+            init(present: Bool) { self.present = present }
+            func removeWeights() { present = false }
+
+            func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
+                    onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) {
+                guard pipeline == .multilingualV2RuEnEDIAR else { return ("ok", true) }
+                eDIARChecks += 1
+                return present ? ("ok", true) : ("Error: missing voice/model.safetensors", false)
+            }
+
+            func checkOrPrepareVoiceModel(prepare: Bool) async throws {
+                if prepare { present = true }
+                guard present else { throw TranscriptEditsError.notImplemented }
+            }
+
+            func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+                     onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
+                throw TranscriptEditsError.notImplemented
+            }
+
+            func extractVoiceEmbeddings(_ request: VoiceEmbeddingProtocol.Request, recordingDirectory: URL)
+                async throws -> VoiceEmbeddingProtocol.Response {
+                throw TranscriptEditsError.notImplemented
+            }
+        }
+
+        let root = try fixtureRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "ediar-voice-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(root.path, forKey: "recordingsDirectory")
+        let runner = SharedModelRunner(present: initiallyReady)
+        let service = ProcessingService(transcriptionRunner: runner, audioExporter: Exporter(), voiceRunner: runner)
+        let model = isolatedRecorderModel(processingService: service, defaults: defaults, startBackgroundServices: false)
+        for _ in 0..<1000 where !model.canChangeTranscriptionModels { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.canChangeTranscriptionModels)
+        model.recognitionPipeline = .multilingualV2RuEnEDIAR
+        for _ in 0..<1000 {
+            if model.lastTerminalSummary != nil && !model.preventsSettingsOperation && !model.diagnosticRunning { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(model.lastTerminalSummary != nil && !model.preventsSettingsOperation && !model.diagnosticRunning)
+        #expect(model.transcriptionReady == initiallyReady)
+        if initiallyReady { await runner.removeWeights() }
+        model.checkVoiceModel(prepare: !initiallyReady)
+        try #require(model.voiceModelStatus == (initiallyReady ? .checking : .preparing))
+        for _ in 0..<1000 {
+            if await runner.eDIARChecks == 2, model.lastTerminalSummary != nil, !model.diagnosticRunning { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await runner.eDIARChecks == 2)
+        #expect(model.transcriptionReady != initiallyReady)
+        #expect(model.diagnosticSummary?.contains("voice/model.safetensors") == initiallyReady)
+    }
+
     private nonisolated func publishedVoiceFixture(_ id: String, in root: URL) throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Tests/Fixtures/transcript-document/valid_empty_voices.json")
@@ -2891,9 +3069,9 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
 
 private struct CompositionVoiceASRRunner: TranscriptionRunnerProtocol {
     let publish: @Sendable () async throws -> URL
-    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("ok", true) }
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         onProgress?(.init(stage: .diarization, channel: "host", completed: 0, total: 0, state: .completed))
         onProgress?(.init(stage: .diarization, channel: "remote", completed: 0, total: 0, state: .completed))

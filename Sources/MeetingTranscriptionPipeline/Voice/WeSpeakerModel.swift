@@ -1,3 +1,4 @@
+import Foundation
 import MLX
 import MLXNN
 
@@ -122,32 +123,28 @@ class WeSpeakerNetwork: Module {
         self.embedding = Linear(5120, 256)
     }
 
+    static func load(weights: URL) throws -> WeSpeakerNetwork {
+        let model = WeSpeakerNetwork()
+        try model.update(parameters: ModuleParameters.unflattened(try MLX.loadArrays(url: weights)), verify: .all)
+        model.train(false)
+        eval(model.parameters())
+        return model
+    }
+
+    // [B, mel bins, time, 1] to [B, time / 8, 2560], with C*F order.
+    func frameFeatures(_ mel: MLXArray) -> MLXArray {
+        var x = relu(conv1(mel))
+        for layer in [layer1, layer2, layer3, layer4] {
+            for block in layer { x = block(x) }
+        }
+        return x.transposed(0, 2, 3, 1).reshaped(x.dim(0), x.dim(2), -1)
+    }
+
     /// Forward pass.
     /// - Parameter mel: `[B, T, 80, 1]` mel spectrogram (channels-last)
     /// - Returns: `[B, 256]` L2-normalized speaker embedding
     func callAsFunction(_ mel: MLXArray) -> MLXArray {
-        // mel: [B, T, 80, 1]
-        // Python WeSpeaker permutes input: (B,T,F) -> (B,F,T) -> (B,1,F,T)
-        // In MLX NHWC: (B,1,F,T) maps to [B, F, T, 1]
-        var x = mel.transposed(0, 2, 1, 3)  // [B, 80, T, 1] = [B, F, T, C]
-
-        x = relu(conv1(x))
-
-        // ResNet layers
-        for block in layer1 { x = block(x) }
-        for block in layer2 { x = block(x) }
-        for block in layer3 { x = block(x) }
-        for block in layer4 { x = block(x) }
-        // x: [B, F'=10, T'=T/8, 256] (NHWC)
-        // Corresponds to Python's [B, 256, F'=10, T'=T/8] (NCHW)
-
-        // Flatten freq and channels: [B, 10, T/8, 256] → [B, T/8, 10*256]
-        // Match Python: [B, 256, 10, T'] → [B, 256*10, T'] via reshape (C*F order)
-        // MLX: transpose to [B, T/8, 256, 10] then reshape
-        let B = x.dim(0)
-        let Tp = x.dim(2)  // T/8 (time is dim 2 now)
-        x = x.transposed(0, 2, 3, 1)  // [B, T/8, 256, 10]
-        x = x.reshaped(B, Tp, -1)  // [B, T/8, 2560] in C*F order
+        let x = frameFeatures(mel.transposed(0, 2, 1, 3))
 
         // Statistics pooling: mean + std over time (dim=1) → [B, 5120]
         let mean = x.mean(axis: 1)  // [B, 2560]

@@ -11,19 +11,19 @@ private final class MockTranscriptionRunner: TranscriptionRunnerProtocol, @unche
     var delayNanoseconds: UInt64 = 50_000_000 // 50ms
     var shouldFail: Bool = false
     var failureErrorDescription: String = "Mock ASR Failure"
-    var capturedSettings: (parakeet: Bool, echoCancellation: Bool)?
+    var capturedSettings: (pipeline: RecognitionPipeline, echoCancellation: Bool)?
     var runCallCount: Int = 0
     var onRun: (@Sendable () async throws -> Void)?
     var onCheckDependencies: (@Sendable () async -> Void)? = nil
 
-    func checkDependencies(availability: Bool, parakeet: Bool) async throws -> Bool {
+    func checkDependencies(availability: Bool, pipeline: RecognitionPipeline) async throws -> Bool {
         return checkResult
     }
 
     func checkDependenciesWithOutput(
         prepare: Bool,
         availability: Bool,
-        parakeet: Bool,
+        pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?
     ) async throws -> (output: String, succeeded: Bool) {
         if let onCheckDependencies {
@@ -38,13 +38,13 @@ private final class MockTranscriptionRunner: TranscriptionRunnerProtocol, @unche
 
     func run(
         recording: URL,
-        parakeet: Bool,
+        pipeline: RecognitionPipeline,
         echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?
     ) async throws -> URL {
         try await onRun?()
         runCallCount += 1
-        capturedSettings = (parakeet, echoCancellation)
+        capturedSettings = (pipeline, echoCancellation)
         if delayNanoseconds > 0 {
             try await Task.sleep(nanoseconds: delayNanoseconds)
         }
@@ -172,7 +172,7 @@ struct ApplicationServiceTests {
             #expect(!$0)
             trace.yield("check")
         }) { trace.yield("voice") })
-        let settings = ProcessingJobSettings(parakeet: false, echoCancellation: false)
+        let settings = ProcessingJobSettings(pipeline: .gigaamV3, echoCancellation: false)
         let first = root.appendingPathComponent("first/first.m4a")
         let second = root.appendingPathComponent("second/second.m4a")
         for url in [first, second] {
@@ -262,7 +262,7 @@ struct ApplicationServiceTests {
         try FileManager.default.createDirectory(at: controller.outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         _ = try await capture.start(controller: controller, outputURL: controller.outputURL)
         #expect(controller.isStarted)
-        let asrJob = await processing.enqueue(recordingURL: asr, settings: .init(parakeet: false, echoCancellation: false))
+        let asrJob = await processing.enqueue(recordingURL: asr, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         voice.cancel()
         let pending = await processing.currentSnapshot()
         #expect(pending.active == nil)
@@ -284,10 +284,10 @@ struct ApplicationServiceTests {
         let service = ProcessingService(transcriptionRunner: runner, audioExporter: MockAudioExporter())
         let updates = await service.observe()
         let a = URL(fileURLWithPath: "/synthetic/a/a.m4a"), b = URL(fileURLWithPath: "/synthetic/b/b.m4a")
-        _ = await service.enqueue(recordingURL: a, settings: .init(parakeet: false, echoCancellation: false))
+        _ = await service.enqueue(recordingURL: a, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         for _ in 0..<1000 { if await runner.waiting(a) { break }; try await Task.sleep(for: .milliseconds(1)) }
         try #require(await runner.waiting(a))
-        let second = await service.enqueue(recordingURL: b, settings: .init(parakeet: true, echoCancellation: true))
+        let second = await service.enqueue(recordingURL: b, settings: .init(pipeline: .gigaamV3Parakeet, echoCancellation: true))
         var iterator = updates.makeAsyncIterator()
         while let update = await iterator.next() {
             guard case .snapshot(let value) = update, value.queued.contains(where: { $0.id == second.id }),
@@ -318,7 +318,7 @@ struct ApplicationServiceTests {
 
     @Test func processingRouteFrozenSourcesAndIdentity() {
         for (aec, parakeet, count) in [(false, false, 4), (true, false, 5), (false, true, 5), (true, true, 6)] {
-            let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/a/a.m4a"), settings: .init(parakeet: parakeet, echoCancellation: aec))
+            let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/a/a.m4a"), settings: .init(pipeline: parakeet ? .gigaamV3Parakeet : .gigaamV3, echoCancellation: aec))
             var snapshot = ProcessingProgressSnapshot(job: job)
             #expect(snapshot.route.count == count)
             #expect(snapshot.countText == "В очереди · \(count) этапов")
@@ -331,10 +331,63 @@ struct ApplicationServiceTests {
         }
     }
 
+    @Test func queuedPipelineResolvesAtStartAndRetryGetsANewChoice() async throws {
+        let runner = QueuedProgressRunner()
+        let service = ProcessingService(transcriptionRunner: runner, audioExporter: MockAudioExporter())
+        let a = URL(fileURLWithPath: "/synthetic/a/a.m4a")
+        let b = URL(fileURLWithPath: "/synthetic/b/b.m4a")
+        let settings = ProcessingJobSettings(pipeline: nil, echoCancellation: false)
+        let first = await service.enqueue(recordingURL: a, settings: settings)
+        let second = await service.enqueue(recordingURL: b, settings: settings)
+        service.selectRecognitionPipeline(.multilingualV2RuEnEDIAR)
+
+        let waiting = try await progressSnapshot(of: service)
+        #expect(waiting.active?.settings.pipeline == .gigaamV3)
+        #expect(waiting.routes[b]?.pipeline == nil)
+        #expect(waiting.routes[b]?.countText == "В очереди")
+        try await waitForRun(a, runner: runner)
+        #expect(await runner.pipeline(for: a) == .gigaamV3)
+        await runner.finish(a)
+        try await waitForRun(b, runner: runner)
+        #expect(await runner.pipeline(for: b) == .multilingualV2RuEnEDIAR)
+        let running = try await progressSnapshot(of: service)
+        #expect(running.routes[b]?.pipeline == .multilingualV2RuEnEDIAR)
+
+        service.selectRecognitionPipeline(.gigaamV3Parakeet)
+        #expect(await service.currentSnapshot().active?.settings.pipeline == .multilingualV2RuEnEDIAR)
+        await runner.finish(b)
+        for await update in await service.observe() {
+            if case .snapshot(let snapshot) = update, snapshot.jobCount == 0 { break }
+        }
+        let retry = await service.enqueue(recordingURL: b, settings: settings)
+        #expect(retry.id != first.id && retry.id != second.id)
+        try await waitForRun(b, runner: runner)
+        #expect(await runner.pipeline(for: b) == .gigaamV3Parakeet)
+        let restarted = try await progressSnapshot(of: service)
+        #expect(restarted.routes[b]?.route.contains(.correction) == true)
+        await runner.finish(b)
+    }
+
+    private func progressSnapshot(of service: ProcessingService) async throws -> ProcessingService.Snapshot {
+        var iterator = await service.observe().makeAsyncIterator()
+        guard case .snapshot(let snapshot) = await iterator.next() else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        return snapshot
+    }
+
+    private func waitForRun(_ url: URL, runner: QueuedProgressRunner) async throws {
+        for _ in 0..<1000 {
+            if await runner.waiting(url) { return }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try #require(await runner.waiting(url))
+    }
+
     @Test func processingRouteIncludesVoicesWhenVoiceMatchPolicyEnabled() throws {
         let policy = try #require(VoiceMatchPolicy(threshold: 0.60, margin: 0.15, calendarBonus: 0, maximumAcousticGap: 0))
         for (aec, parakeet, baseCount) in [(false, false, 4), (true, false, 5), (false, true, 5), (true, true, 6)] {
-            let settings = ProcessingJobSettings(parakeet: parakeet, echoCancellation: aec, voiceMatchPolicy: policy)
+            let settings = ProcessingJobSettings(pipeline: parakeet ? .gigaamV3Parakeet : .gigaamV3, echoCancellation: aec, voiceMatchPolicy: policy)
             #expect(settings.voiceIdentification)
             let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/a/a.m4a"), settings: settings)
             var snapshot = ProcessingProgressSnapshot(job: job)
@@ -355,7 +408,7 @@ struct ApplicationServiceTests {
     }
 
     @Test func nemotronCompletionIncludesSpeechWindowDiagnostics() {
-        let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/a/a.m4a"), settings: .init(parakeet: false, echoCancellation: false))
+        let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/a/a.m4a"), settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         var snapshot = ProcessingProgressSnapshot(job: job)
         #expect(snapshot.route.map(\.rawValue) == ["audio", "diarization", "recognition", "saving"])
         #expect(ProcessingProgressSnapshot.Station.diarization.model == "Nemotron")
@@ -372,7 +425,7 @@ struct ApplicationServiceTests {
     }
 
     @Test func processingLocalTruthAndSavingAcceptance() {
-        let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/a/a.m4a"), settings: .init(parakeet: true, echoCancellation: true))
+        let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/a/a.m4a"), settings: .init(pipeline: .gigaamV3Parakeet, echoCancellation: true))
         var snapshot = ProcessingProgressSnapshot(job: job)
         snapshot.receive(.init(stage: .audio, completed: 0, total: 0, state: .completed), jobID: job.id)
         snapshot.receive(.init(stage: .echo, channel: "host", completed: 80, total: 100), jobID: job.id)
@@ -411,7 +464,7 @@ struct ApplicationServiceTests {
         let service = ProcessingService(transcriptionRunner: runner, audioExporter: MockAudioExporter())
         let updates = await service.observe()
         let url = URL(fileURLWithPath: "/synthetic/a/a.m4a")
-        let job = await service.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false))
+        let job = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         var delivered: [Int] = []
         var sawHostOnly = false
         for await update in updates {
@@ -544,7 +597,7 @@ struct ApplicationServiceTests {
         let updates = await service.observe()
         let job = await service.enqueue(
             recordingURL: fx.recording,
-            settings: .init(parakeet: false, echoCancellation: false,
+            settings: .init(pipeline: .gigaamV3, echoCancellation: false,
                             voiceMatchPolicy: policy, voiceFeatureGeneration: coordinator.featureGeneration)
         )
 
@@ -637,7 +690,7 @@ struct ApplicationServiceTests {
         let updates = await service.observe()
         let job = await service.enqueue(
             recordingURL: fx.recording,
-            settings: .init(parakeet: false, echoCancellation: false,
+            settings: .init(pipeline: .gigaamV3, echoCancellation: false,
                             voiceMatchPolicy: policy, voiceFeatureGeneration: coordinator.featureGeneration)
         )
 
@@ -780,7 +833,7 @@ struct ApplicationServiceTests {
         let runner = MockTranscriptionRunner(); runner.delayNanoseconds = 0
         let processing = ProcessingService(transcriptionRunner: runner, audioExporter: MockAudioExporter(), historyRepository: repo,
             retryAdmission: { _ in await gate.wait(); return false })
-        let pending = Task { await processing.enqueue(recordingURL: url, settings: ProcessingJobSettings(parakeet: false, echoCancellation: false)) }
+        let pending = Task { await processing.enqueue(recordingURL: url, settings: ProcessingJobSettings(pipeline: .gigaamV3, echoCancellation: false)) }
         _ = await iterator.next()
         #expect(throws: Error.self) { try repo.rename(url, displayTitle: "During admission") }
         await gate.open(); _ = await pending.value
@@ -804,7 +857,7 @@ struct ApplicationServiceTests {
         let runner = MockTranscriptionRunner(); runner.delayNanoseconds = 0
         let processing = ProcessingService(transcriptionRunner: runner, audioExporter: MockAudioExporter(), historyRepository: repo,
             retryAdmission: { _ in Issue.record("Trash must exclude retry admission before any await"); return true })
-        _ = await processing.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false))
+        _ = await processing.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         #expect(await processing.totalJobCount == 0)
         #expect(runner.runCallCount == 0)
         #expect(repo.entry(url)?.phase == .completed)
@@ -846,7 +899,7 @@ struct ApplicationServiceTests {
         let (started, continuation) = AsyncStream<Void>.makeStream()
         runner.onRun = { continuation.yield(()); try await Task.sleep(for: .seconds(30)) }
         let processing = ProcessingService(transcriptionRunner: runner, audioExporter: MockAudioExporter(), historyRepository: repo)
-        let settings = ProcessingJobSettings(parakeet: false, echoCancellation: false)
+        let settings = ProcessingJobSettings(pipeline: .gigaamV3, echoCancellation: false)
         let active = await processing.enqueue(recordingURL: urls[0], settings: settings)
         for await _ in started { break }
         let queued = await processing.enqueue(recordingURL: urls[1], settings: settings)
@@ -894,7 +947,7 @@ struct ApplicationServiceTests {
         let service = ProcessingService(transcriptionRunner: runner, audioExporter: MockAudioExporter(), historyRepository: repo)
         let (events, continuation) = AsyncStream<ProcessingService.Event>.makeStream()
         await service.addEventHandler { continuation.yield($0) }
-        await service.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false), stoppedCapture: stopped ? capture : nil)
+        await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false), stoppedCapture: stopped ? capture : nil)
         for await event in events {
             switch event {
             case .failed: continuation.finish()
@@ -943,7 +996,7 @@ struct ApplicationServiceTests {
         let processing = ProcessingService(transcriptionRunner: runner, audioExporter: MockAudioExporter(), historyRepository: repo)
         let (events, continuation) = AsyncStream<ProcessingService.Event>.makeStream()
         await processing.addEventHandler { continuation.yield($0) }
-        await processing.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false))
+        await processing.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         for await event in events {
             if case .completed = event { continuation.finish() }
         }
@@ -993,7 +1046,7 @@ struct ApplicationServiceTests {
         }
         let service = ProcessingService(transcriptionRunner: runner, audioExporter: MockAudioExporter(),
             historyRepository: history, voiceLearning: coordinator)
-        let settings = ProcessingJobSettings(parakeet: false, echoCancellation: false)
+        let settings = ProcessingJobSettings(pipeline: .gigaamV3, echoCancellation: false)
         _ = await service.enqueue(recordingURL: recording, settings: settings)
         #expect(await service.totalJobCount == 0)
         #expect(runner.runCallCount == 0)
@@ -1039,7 +1092,7 @@ struct ApplicationServiceTests {
             }
             return true
         }, voiceLearning: voice)
-        let settings = ProcessingJobSettings(parakeet: false, echoCancellation: false)
+        let settings = ProcessingJobSettings(pipeline: .gigaamV3, echoCancellation: false)
         let firstTask = Task { await service.enqueue(recordingURL: first, settings: settings) }
         var enteredIterator = entered.makeAsyncIterator()
         _ = await enteredIterator.next()
@@ -1058,7 +1111,7 @@ struct ApplicationServiceTests {
         let exporter = MockAudioExporter()
         let service = ProcessingService(transcriptionRunner: runner, audioExporter: exporter)
 
-        let initialSettings = ProcessingJobSettings(parakeet: true, echoCancellation: true)
+        let initialSettings = ProcessingJobSettings(pipeline: .gigaamV3Parakeet, echoCancellation: true)
         let recordingURL = URL(fileURLWithPath: "/tmp/fake-recording/fake-recording.m4a")
 
         let (stream, continuation) = AsyncStream<ProcessingService.Event>.makeStream()
@@ -1076,7 +1129,7 @@ struct ApplicationServiceTests {
         }
 
         // Verify the settings captured by the runner match the snapshot at enqueue time
-        #expect(runner.capturedSettings?.parakeet == true)
+        #expect(runner.capturedSettings?.pipeline == .gigaamV3Parakeet)
         #expect(runner.capturedSettings?.echoCancellation == true)
     }
 
@@ -1088,7 +1141,7 @@ struct ApplicationServiceTests {
 
         let job1URL = URL(fileURLWithPath: "/tmp/recording1/recording1.m4a")
         let job2URL = URL(fileURLWithPath: "/tmp/recording2/recording2.m4a")
-        let settings = ProcessingJobSettings(parakeet: false, echoCancellation: false)
+        let settings = ProcessingJobSettings(pipeline: .gigaamV3, echoCancellation: false)
 
         var eventsReceived: [String] = []
         let (stream, continuation) = AsyncStream<String>.makeStream()
@@ -1131,7 +1184,7 @@ struct ApplicationServiceTests {
 
         let job1URL = URL(fileURLWithPath: "/tmp/recording1/recording1.m4a")
         let job2URL = URL(fileURLWithPath: "/tmp/recording2/recording2.m4a")
-        let settings = ProcessingJobSettings(parakeet: false, echoCancellation: false)
+        let settings = ProcessingJobSettings(pipeline: .gigaamV3, echoCancellation: false)
 
         let (stream, continuation) = AsyncStream<String>.makeStream()
         await service.addEventHandler { event in
@@ -1226,7 +1279,7 @@ struct ApplicationServiceTests {
         #expect(await service.isBusy == false)
         #expect(await service.currentPreparationState == .idle)
 
-        async let prepTask = service.checkOrPrepareDependencies(prepare: true, parakeet: false)
+        async let prepTask = service.checkOrPrepareDependencies(prepare: true, pipeline: .gigaamV3)
 
         // Allow task to start
         try await Task.sleep(nanoseconds: 10_000_000)
@@ -1235,7 +1288,7 @@ struct ApplicationServiceTests {
 
         // Concurrent prep attempt must be rejected with busy error
         do {
-            _ = try await service.checkOrPrepareDependencies(prepare: false, parakeet: false)
+            _ = try await service.checkOrPrepareDependencies(prepare: false, pipeline: .gigaamV3)
             Issue.record("Expected busy error")
         } catch {
             #expect(error.localizedDescription.contains("Сервис занят"))
@@ -1284,7 +1337,7 @@ struct ApplicationServiceTests {
 
         let job = await service.enqueue(
             recordingURL: m4aURL,
-            settings: ProcessingJobSettings(parakeet: false, echoCancellation: false)
+            settings: ProcessingJobSettings(pipeline: .gigaamV3, echoCancellation: false)
         )
 
         var failedMessage: String?
@@ -1412,7 +1465,7 @@ struct ApplicationServiceTests {
         let prepTask = Task {
             try await service.checkOrPrepareDependencies(
                 prepare: true,
-                parakeet: false
+                pipeline: .gigaamV3
             )
         }
 
@@ -1435,7 +1488,7 @@ struct ApplicationServiceTests {
 
         let job = await service.enqueue(
             recordingURL: recURL,
-            settings: ProcessingJobSettings(parakeet: false, echoCancellation: false)
+            settings: ProcessingJobSettings(pipeline: .gigaamV3, echoCancellation: false)
         )
         _ = job
 
@@ -1516,7 +1569,7 @@ struct ApplicationServiceTests {
         let service = ProcessingService(transcriptionRunner: runner, audioExporter: MockAudioExporter(), historyRepository: repo)
         let (events, continuation) = AsyncStream<ProcessingService.Event>.makeStream()
         await service.addEventHandler { continuation.yield($0) }
-        let job = await service.enqueue(recordingURL: url, settings: .init(parakeet: false, echoCancellation: false))
+        let job = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         for await _ in ready { break }
         if cancel { await service.cancel(jobID: job.id) }
         var terminalWarning: String?
@@ -1541,7 +1594,7 @@ struct ApplicationServiceTests {
         runner.delayNanoseconds = 0
         let (retryEvents, retryContinuation) = AsyncStream<ProcessingService.Event>.makeStream()
         await service.addEventHandler { retryContinuation.yield($0) }
-        let retry = await service.enqueue(recordingURL: url, settings: .init(parakeet: true, echoCancellation: true))
+        let retry = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3Parakeet, echoCancellation: true))
         #expect(retry.id != job.id)
         for await event in retryEvents {
             if case .completed(let finished, _, _) = event {
@@ -1584,7 +1637,7 @@ struct ApplicationServiceTests {
         let service = ProcessingService(transcriptionRunner: runner, audioExporter: MockAudioExporter(),
             retryAdmission: { _ in false })
         let job = await service.enqueue(recordingURL: URL(fileURLWithPath: "/tmp/owned-admission-fixture/owned-admission-fixture.m4a"),
-            settings: .init(parakeet: false, echoCancellation: false))
+            settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         for _ in 0..<100 { await Task.yield() }
         #expect(runner.runCallCount == 0)
         #expect(await service.totalJobCount == 0)
@@ -1679,9 +1732,9 @@ struct ApplicationServiceTests {
 }
 
 private struct OrderedProgressRunner: TranscriptionRunnerProtocol {
-    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         for count in 0...100 { onProgress?(.init(stage: .gigaam, channel: "host", completed: count, total: 100)) }
         for source in ["host", "remote"] {
@@ -1694,12 +1747,15 @@ private struct OrderedProgressRunner: TranscriptionRunnerProtocol {
 
 private actor QueuedProgressRunner: TranscriptionRunnerProtocol {
     private var continuations: [URL: CheckedContinuation<Void, Never>] = [:]
+    private var pipelines: [URL: RecognitionPipeline] = [:]
     func waiting(_ url: URL) -> Bool { continuations[url] != nil }
+    func pipeline(for url: URL) -> RecognitionPipeline? { pipelines[url] }
     func finish(_ url: URL) { continuations.removeValue(forKey: url)?.resume() }
-    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
+        pipelines[recording] = pipeline
         await withCheckedContinuation { continuations[recording] = $0 }
         return recording.appendingPathExtension("txt")
     }
@@ -1714,9 +1770,9 @@ private final class BoxedCounter: @unchecked Sendable {
 
 private struct InlineVoiceASRRunner: TranscriptionRunnerProtocol {
     let publish: @Sendable () throws -> URL
-    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+    func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("ok", true) }
-    func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         onProgress?(.init(stage: .diarization, channel: "host", completed: 0, total: 0, state: .completed))
         onProgress?(.init(stage: .diarization, channel: "remote", completed: 0, total: 0, state: .completed))

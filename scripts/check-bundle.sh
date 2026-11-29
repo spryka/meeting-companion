@@ -14,6 +14,11 @@ grep -Eq "(^## \[${VERSION//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$|^## \[Unrelea
 [[ -s "$APP/Contents/Resources/THIRD_PARTY.md" ]]
 [[ -s "$APP/Contents/Resources/VendorLicenses/mlx-swift/LICENSE" ]]
 [[ -s "$APP/Contents/Resources/vendor-dependency-licenses.json" ]]
+[[ -s "$APP/Contents/Resources/VendorLicenses/ediar/LICENSE" ]]
+[[ -s "$APP/Contents/Resources/VendorLicenses/ediar/NOTICE" ]]
+[[ -s "$APP/Contents/Resources/VendorLicenses/ediar/faiss-LICENSE" ]]
+EDIAR_MEL="$APP/Contents/Resources/MeetingCompanion_MeetingTranscriptionPipeline.bundle/Contents/Resources/ediar-mel80.f32"
+[[ "$(shasum -a 256 "$EDIAR_MEL" | awk '{print $1}')" == '1e154e48a10f7bce004246e7289ef8a251bedefb4b18d1656c0208cf088832b3' ]]
 [[ -x "$APP/Contents/MacOS/MeetingCompanion" ]]
 [[ -x "$APP/Contents/MacOS/MeetingTranscriptionWorker" ]]
 [[ -d "$APP/Contents/Resources/mlx-swift_Cmlx.bundle" ]]

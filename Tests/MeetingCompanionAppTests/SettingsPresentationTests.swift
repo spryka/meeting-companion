@@ -499,15 +499,9 @@ struct SettingsPresentationTests {
         #expect(progress.fileCount == 2)
         #expect(progress.bytes == 31)
 
-        model.preparationProgress = progress
         model.diagnosticReport = "Папка записей: OK\nПроверка файлов моделей по SHA-256…\nВсе файлы проверены.\nТранскрибация готова."
 
         #expect(model.diagnosticSummary == "Транскрибация готова.")
-
-        // Simulate queue snapshot arriving while idle or after check
-        // Diagnostic report and summary must not be overwritten by generic snapshot message
-        #expect(model.diagnosticSummary == "Транскрибация готова.")
-        #expect(model.preparationProgress?.fileCount == 2)
     }
 
     // MARK: - P05: Safe Owned Cache Reset
@@ -768,13 +762,13 @@ struct SettingsPresentationTests {
         private var continuation: CheckedContinuation<Void, Never>?
         var waiting: Bool { continuation != nil }
         func finish() { continuation?.resume(); continuation = nil }
-        func checkDependenciesWithOutput(prepare: Bool, availability: Bool, parakeet: Bool,
+        func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
             onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) {
             onOutput?("Проверка файла 2/10: gigaam/weights.fp16.safetensors (SHA-256)…")
             await withCheckedContinuation { continuation = $0 }
             return ("Все файлы проверены.", true)
         }
-        func run(recording: URL, parakeet: Bool, echoCancellation: Bool,
+        func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
             onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL { recording }
     }
 
@@ -921,7 +915,7 @@ struct SettingsPresentationTests {
 
         // Queue snapshot arrives
         let job = await service.enqueue(recordingURL: temp.appendingPathComponent("test.m4a"),
-                                        settings: .init(parakeet: false, echoCancellation: false))
+                                        settings: .init(pipeline: .gigaamV3, echoCancellation: false))
         for _ in 0..<100 { await Task.yield() }
         #expect(model.diagnosticSummary?.contains("weights.fp16.safetensors") == true,
                 "Queue snapshot must not clobber active progress")

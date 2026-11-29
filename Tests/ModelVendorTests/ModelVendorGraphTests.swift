@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @preconcurrency import MLX
 import GigaAMKit
-import Nemotron
+@testable import Nemotron
 import MLXAudioSTT
 import CryptoKit
 
@@ -130,7 +130,7 @@ import CryptoKit
             }
         }
 
-        for isolatedTarget in ["MeetingCompanionCore", "MeetingCompanionPlatform", "MeetingCompanionApp", "MeetingCompanionCLI"] {
+        for isolatedTarget in ["MeetingCompanionCore", "MeetingCompanionApplication", "MeetingCompanionPlatform", "MeetingCompanionApp", "MeetingCompanionCLI"] {
             var visited = Set<String>()
             collectTransitiveDeps(for: isolatedTarget, visited: &visited)
             visited.remove(isolatedTarget)
@@ -286,5 +286,76 @@ import CryptoKit
 
         #expect(provenancePath == "mlx_audio/vad/models/nemotron_diarization/nemotron_diarization.py", "Expected frozen Python DSP path in BaselineMelExtractor entry")
         #expect(provenanceSHA == "e56ab019f0d3400cb19ebc2deefcd7575b418dec60a6ab4bdafe322579636683", "Expected frozen Python DSP SHA-256 in BaselineMelExtractor entry")
+    }
+}
+
+
+@Suite struct NemotronCorePosteriorsTests {
+    private final class ScriptedHead: Nemotron3InferenceBackend {
+        let learnedSilenceEmbedding = [Float](repeating: 0, count: 512)
+        private(set) var emitted: [Nemotron3HeadOutput] = []
+        private(set) var lengths: [Int] = []
+
+        func preencode(chunk: [Float]) -> [Float] {
+            [Float](repeating: 1, count: 380 * 512)
+        }
+
+        func predictHead(packedEmbeddings: [Float], validLength: Int) -> Nemotron3HeadOutput {
+            let packedRows = packedEmbeddings.count / 512
+            let high = (0..<(packedRows * 64)).map { Float(($0 + 13 * emitted.count) % 63) / 64 }
+            let low = (0..<(packedRows * 8)).map { entry in
+                (0..<8).reduce(Float.zero) { $0 + high[entry / 8 * 64 + $1 * 8 + entry % 8] } / 8
+            }
+            let output = Nemotron3HeadOutput(probabilities10ms: high, probabilities80ms: low)
+            emitted.append(output)
+            lengths.append(validLength)
+            return output
+        }
+    }
+
+    @Test func selectsOnlyCompleteCoreFramesBeforeAndAfterCache() throws {
+        let backend = ScriptedHead()
+        let melFrames = 340 * 8 + 13
+        let model = Nemotron3Diarizer(backend: backend, extract: { _, _ in
+            ([Float](repeating: 0, count: melFrames * 128), melFrames)
+        })
+        let values = try model.corePosteriors80ms(audio: [0], sampleRate: 16_000, checkCancel: {})
+        try #require(backend.emitted.count == 2)
+        #expect(backend.lengths[0] == 342)
+        let previous = backend.lengths[1] - 2
+        #expect(previous > 0)
+        let first = backend.emitted[0].probabilities10ms[0..<(340 * 64)]
+        let second = backend.emitted[1].probabilities10ms[(previous * 64)..<((previous + 1) * 64)]
+        let high = Array(first) + Array(second)
+        let expected = (0..<(341 * 8)).map { entry in
+            (0..<8).reduce(Float.zero) { $0 + high[entry / 8 * 64 + $1 * 8 + entry % 8] } / 8
+        }
+        #expect(values.values == expected)
+        #expect(values.partialFramePeak > 0)
+    }
+
+    @Test func reportsActivityInPartialFrameWithoutEmittingIt() throws {
+        let backend = ScriptedHead()
+        let model = Nemotron3Diarizer(backend: backend, extract: { _, _ in
+            ([Float](repeating: 0, count: 7 * 128), 7)
+        })
+        let result = try model.corePosteriors80ms(audio: [0], sampleRate: 16_000, checkCancel: {})
+        #expect(result.values.isEmpty)
+        let valid = backend.emitted[0].probabilities10ms.prefix(7 * 8)
+        #expect(result.partialFramePeak == valid.max())
+        #expect(result.partialFramePeak > 0.4)
+    }
+
+    @Test func cancellationAfterFirstHeadDoesNotStartSecondChunk() {
+        let backend = ScriptedHead()
+        let model = Nemotron3Diarizer(backend: backend, extract: { _, _ in
+            ([Float](repeating: 0, count: 4000 * 128), 4000)
+        })
+        #expect(throws: CancellationError.self) {
+            try model.corePosteriors80ms(audio: [0], sampleRate: 16_000) {
+                if !backend.emitted.isEmpty { throw CancellationError() }
+            }
+        }
+        #expect(backend.emitted.count == 1)
     }
 }

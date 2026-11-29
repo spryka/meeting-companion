@@ -985,7 +985,8 @@ public extension ParakeetModel {
 
     static func fromDirectory(
         _ modelDir: URL,
-        computeDType: DType? = nil
+        computeDType: DType? = nil,
+        weightsURL: URL? = nil
     ) throws -> ParakeetModel {
         let configURL = modelDir.appendingPathComponent("config.json")
         let rawConfigData = try Data(contentsOf: configURL)
@@ -1061,8 +1062,13 @@ public extension ParakeetModel {
         model.usesPhonon2Frontend = phonon2 != nil
 
         var weights: [String: MLXArray] = [:]
-        let files = try FileManager.default.contentsOfDirectory(at: modelDir, includingPropertiesForKeys: nil)
-        let safetensors = files.filter { $0.pathExtension == "safetensors" }
+        let safetensors: [URL]
+        if let weightsURL {
+            safetensors = [weightsURL]
+        } else {
+            let files = try FileManager.default.contentsOfDirectory(at: modelDir, includingPropertiesForKeys: nil)
+            safetensors = files.filter { $0.pathExtension == "safetensors" }
+        }
         for file in safetensors {
             let shard = try MLX.loadArrays(url: file)
             weights.merge(shard) { _, new in new }

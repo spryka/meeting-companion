@@ -108,6 +108,38 @@ import Testing
         XCTAssertEqual(empty.sources[1].detectedVoiceCount, 0)
         XCTAssertEqual(empty.sources[1].diarizationStatus, .completed)
     }
+    @Test(arguments: ["community1", "ediar"], [8, 9])
+    func extendedDiarizationReadsEightOrMoreVoicesWithoutLimitWarning(model: String, count: Int) throws {
+        let root = try temporaryDirectory()
+        var data = changing(try object(), "diarizationModel", model)
+        data = changing(data, "sources.0.detectedVoiceCount", count)
+        data = changing(data, "warnings", [
+            ["code": "diarization_voice_limit", "sourceID": "host", "message": "Legacy limit"],
+            ["code": "capture_warning", "sourceID": "host", "message": "Capture warning"]
+        ])
+        let document = try TranscriptDocument.load(from: write(data, in: root), recordingDirectory: root)
+        #expect(document.sources[0].detectedVoiceCount == count)
+        #expect(document.diarizationWarning(for: .host) == nil)
+        #expect(!document.presentationWarnings.contains { $0.code == "diarization_voice_limit" })
+        let encoded = try JSONEncoder().encode(document)
+        let saved = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(saved["diarizationModel"] as? String == model)
+        let reopened = try JSONDecoder().decode(TranscriptDocument.self, from: encoded)
+        let text = try TranscriptExportFormatter().format(document: reopened, edits: .initial(resultID: document.resultID))
+        #expect(!text.contains("Достигнут предел распознавания"))
+        #expect(text.contains("Предупреждение захвата аудио."))
+    }
+    @Test func voiceLimitStillAppliesToNemotronAndHistoricalResults() throws {
+        let root = try temporaryDirectory()
+        for model in [nil, "nemotron"] {
+            var data = changing(try object(), "diarizationModel", model)
+            data = changing(data, "sources.0.detectedVoiceCount", 8)
+            let document = try TranscriptDocument.load(from: write(data, in: root), recordingDirectory: root)
+            #expect(document.diarizationWarning(for: .host) != nil)
+            #expect(document.presentationWarnings.filter { $0.code == "diarization_voice_limit" }.count == 1)
+            try assertRejected(changing(data, "sources.0.detectedVoiceCount", 9))
+        }
+    }
     @Test func testInvalidIDsReferencesAndOwnership() throws {
         let data = try object()
         let cases: [(String, Any)] = [("resultID", ""), ("sources.1.id", "host"), ("sources.0.id", "other"), ("speakers.1.id", "spk_h1"), ("speakers.0.id", ""), ("speakers.0.sourceID", "other"), ("speakers.0.localID", 0), ("speakers.0.displayNumber", 0), ("speakers.1.displayNumber", 1), ("speakers.1.displayNumber", 3), ("words.0.speakerID", "missing"), ("baselineWords.0.speakerID", "missing"), ("baselineWords.1.id", "bw_1"), ("turns.1.id", "turn_1"), ("turns.0.speakerID", "missing"), ("turns.0.speakerID", "spk_r1"), ("turns.0.wordIDs", ["w_1", "w_1", "w_2"]), ("turns.1.wordIDs", ["w_1", "w_3"]), ("turns.0.wordIDs", ["w_1"]), ("turns.0.start", 0.6), ("turns.0.end", 1.5)]

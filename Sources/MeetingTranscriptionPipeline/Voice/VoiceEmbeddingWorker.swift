@@ -2,7 +2,6 @@ import CryptoKit
 import Foundation
 import MeetingCompanionCore
 import MLX
-import MLXNN
 
 public enum VoiceEmbeddingWorker {
     private static let modelDirectory = "voice"
@@ -60,10 +59,7 @@ public enum VoiceEmbeddingWorker {
 
         let weights = try checkLocalWeights(modelRoot: modelRoot, isCancelled: isCancelled)
         try checkCancellation()
-        let model = WeSpeakerNetwork()
-        try model.update(parameters: ModuleParameters.unflattened(try MLX.loadArrays(url: weights)), verify: .all)
-        model.train(false)
-        eval(model.parameters())
+        let model = try WeSpeakerNetwork.load(weights: weights)
         let melExtractor = MelFeatureExtractor()
         let features = try request.windows.map { window in
             try checkCancellation()

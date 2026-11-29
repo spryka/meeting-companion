@@ -65,7 +65,7 @@ struct MeetingCompanionCLI {
             }
             await processingService.enqueue(
                 recordingURL: stopResult.outputURL,
-                settings: ProcessingJobSettings(parakeet: false, echoCancellation: false),
+                settings: ProcessingJobSettings(pipeline: .gigaamV3, echoCancellation: false),
                 stoppedCapture: stopResult.stoppedCapture
             )
 

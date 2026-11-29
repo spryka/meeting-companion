@@ -42,7 +42,7 @@ do {
         guard let target = targets[name] else { fail("MISSING_TARGET: \(name) target not found in package manifest") }
         return target
     }
-    let forbidden: Set<String> = ["AVFoundation", "CoreMedia", "CoreAudio", "ScreenCaptureKit", "AppKit", "SwiftUI", "Combine", "MLX"]
+    let forbidden: Set<String> = ["AVFoundation", "CoreMedia", "CoreAudio", "ScreenCaptureKit", "AppKit", "SwiftUI", "Combine", "MLX", "CoreML"]
     for (name, label) in [("MeetingCompanionCore", "CORE"), ("MeetingCompanionApplication", "APPLICATION")] {
         let violations = frameworks(required(name)).intersection(forbidden)
         if !violations.isEmpty { fail("FORBIDDEN_\(label)_FRAMEWORKS: \(violations.sorted())") }
@@ -53,9 +53,10 @@ do {
     let expected: Set<String> = ["AVFoundation", "CoreAudio", "CoreMedia", "ScreenCaptureKit"]
     let found = frameworks(required("MeetingCompanionPlatform"))
     if !expected.isSubset(of: found) { fail("PLATFORM_FRAMEWORKS_MISSING: expected \(expected.sorted()), found \(found.sorted())") }
-    let isolated: Set<String> = ["MLX", "MeetingTranscriptionPipeline", "GigaAMKit", "Nemotron"]
-    for name in ["MeetingCompanionApp", "MeetingCompanionCLI"] {
+    let isolated: Set<String> = ["MLX", "CoreML", "MeetingTranscriptionPipeline", "GigaAMKit", "Nemotron"]
+    for name in ["MeetingCompanionCore", "MeetingCompanionPlatform", "MeetingCompanionApp", "MeetingCompanionCLI"] {
         guard let target = targets[name] else { continue }
+        if frameworks(target).contains("CoreML") { fail("FORBIDDEN_TARGET_FRAMEWORK: \(name) links CoreML") }
         for dependency in dependencies(target) {
             if let dependency, isolated.contains(dependency) { fail("FORBIDDEN_TARGET_DEPENDENCY: \(name) directly depends on \(dependency)") }
         }

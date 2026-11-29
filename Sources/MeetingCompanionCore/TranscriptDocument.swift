@@ -194,6 +194,7 @@ public struct TranscriptDocument: Codable, Sendable {
     public let schemaVersion: Int
     public let resultID: String
     public let createdAt: String
+    public let diarizationModel: DiarizationModel?
     public let sources: [Source]
     public let speakers: [Speaker]
     public let words: [Word]
@@ -208,6 +209,7 @@ public struct TranscriptDocument: Codable, Sendable {
         schemaVersion: Int = 1,
         resultID: String,
         createdAt: String,
+        diarizationModel: DiarizationModel? = nil,
         sources: [Source],
         speakers: [Speaker],
         words: [Word],
@@ -221,6 +223,7 @@ public struct TranscriptDocument: Codable, Sendable {
         self.schemaVersion = schemaVersion
         self.resultID = resultID
         self.createdAt = createdAt
+        self.diarizationModel = diarizationModel
         self.sources = sources
         self.speakers = speakers
         self.words = words
@@ -254,41 +257,31 @@ public struct TranscriptDocument: Codable, Sendable {
         }
     }
 
-    /// Derives source-specific diarization warning information for presentation.
-    /// Preserves existing warnings and detects if detectedVoiceCount >= 8.
-    /// Does not mutate document or persist JSON changes.
+    private var diarizationSpeakerLimit: Int? { (diarizationModel ?? .nemotron).speakerLimit }
+
     public func diarizationWarning(for sourceID: SourceID) -> String? {
-        for warning in warnings where warning.sourceID == sourceID {
-            if warning.code == "diarization_voice_limit" {
-                return warning.message
-            }
+        guard let limit = diarizationSpeakerLimit else { return nil }
+        if let warning = warnings.first(where: { $0.sourceID == sourceID && $0.code == "diarization_voice_limit" }) {
+            return warning.message
         }
-        guard let source = sources.first(where: { $0.id == sourceID }) else { return nil }
-        guard source.diarizationStatus == .completed, let count = source.detectedVoiceCount, count >= 8 else {
+        guard let source = sources.first(where: { $0.id == sourceID }),
+              source.diarizationStatus == .completed, let count = source.detectedVoiceCount, count >= limit else {
             return nil
         }
         let label = Self.localizedSourceLabel(for: sourceID)
-        return "Достигнут предел распознавания 8 голосов для дорожки «\(label)»."
+        return "Достигнут предел распознавания \(limit) голосов для дорожки «\(label)»."
     }
 
     /// All active presentation warnings including derived per-source diarization warnings.
     public var presentationWarnings: [Warning] {
+        guard diarizationSpeakerLimit != nil else { return warnings.filter { $0.code != "diarization_voice_limit" } }
         var result = warnings
         for source in sources {
-            guard source.diarizationStatus == .completed, let count = source.detectedVoiceCount, count >= 8 else {
+            guard !warnings.contains(where: { $0.sourceID == source.id && $0.code == "diarization_voice_limit" }),
+                  let message = diarizationWarning(for: source.id) else {
                 continue
             }
-            let alreadyHas = warnings.contains { w in
-                w.sourceID == source.id && w.code == "diarization_voice_limit"
-            }
-            if !alreadyHas {
-                let label = Self.localizedSourceLabel(for: source.id)
-                result.append(Warning(
-                    code: "diarization_voice_limit",
-                    sourceID: source.id,
-                    message: "Достигнут предел распознавания 8 голосов для дорожки «\(label)»."
-                ))
-            }
+            result.append(Warning(code: "diarization_voice_limit", sourceID: source.id, message: message))
         }
         return result
     }
@@ -350,13 +343,13 @@ public struct TranscriptDocument: Codable, Sendable {
                 message: "Не удалось прочитать сохранённый контекст встречи: " + error.localizedDescription)
             if !savedWarnings.contains(warning) { savedWarnings.append(warning) }
         }
-        return try Self(schemaVersion: schemaVersion, resultID: resultID, createdAt: createdAt,
+        return try Self(schemaVersion: schemaVersion, resultID: resultID, createdAt: createdAt, diarizationModel: diarizationModel,
             sources: sources, speakers: speakers, words: words, turns: turns, baselineWords: baselineWords,
             aec: aec, playback: playback, warnings: savedWarnings, context: savedContext)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, resultID, createdAt, sources, speakers, words, turns, baselineWords, aec, playback, warnings, context
+        case schemaVersion, resultID, createdAt, diarizationModel, sources, speakers, words, turns, baselineWords, aec, playback, warnings, context
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -364,6 +357,7 @@ public struct TranscriptDocument: Codable, Sendable {
         try c.encode(schemaVersion, forKey: .schemaVersion)
         try c.encode(resultID, forKey: .resultID)
         try c.encode(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(diarizationModel, forKey: .diarizationModel)
         try c.encode(sources, forKey: .sources)
         try c.encode(speakers, forKey: .speakers)
         try c.encode(words, forKey: .words)
@@ -380,6 +374,7 @@ public struct TranscriptDocument: Codable, Sendable {
         guard schemaVersion == 1 else { throw LoadError.unsupportedVersion(schemaVersion) }
         resultID = try c.decode(String.self, forKey: .resultID)
         createdAt = try c.decode(String.self, forKey: .createdAt)
+        diarizationModel = try c.decodeIfPresent(DiarizationModel.self, forKey: .diarizationModel)
         sources = try c.decode([Source].self, forKey: .sources)
         speakers = try c.decode([Speaker].self, forKey: .speakers)
         words = try c.decode([Word].self, forKey: .words)
@@ -432,8 +427,10 @@ public struct TranscriptDocument: Codable, Sendable {
         let sourceIDs = Set(sources.map(\.id))
         for source in sources {
             if source.diarizationStatus == .completed {
-                guard let count = source.detectedVoiceCount, (0...8).contains(count) else {
-                    throw LoadError.malformed("completed требует detectedVoiceCount от 0 до 8")
+                let limit = diarizationSpeakerLimit
+                guard let count = source.detectedVoiceCount, count >= 0, count <= (limit ?? Int.max) else {
+                    let range = limit.map { "от 0 до \($0)" } ?? "не меньше 0"
+                    throw LoadError.malformed("completed требует detectedVoiceCount \(range)")
                 }
             } else if source.detectedVoiceCount != nil {
                 throw LoadError.malformed("неизвестное число голосов должно быть null")

@@ -15,7 +15,7 @@ fi
 
 echo "=== Verifying module boundaries in $PACKAGE_DIR ==="
 
-FORBIDDEN_FRAMEWORKS=("AVFoundation" "CoreMedia" "CoreAudio" "ScreenCaptureKit" "AppKit" "SwiftUI" "Combine" "MLX")
+FORBIDDEN_FRAMEWORKS=("AVFoundation" "CoreMedia" "CoreAudio" "ScreenCaptureKit" "AppKit" "SwiftUI" "Combine" "MLX" "CoreML")
 
 FAILURES=0
 
@@ -47,14 +47,14 @@ if [[ -d "$APP_SRC" ]]; then
     done
 fi
 
-# 3. Check MLX isolation: App and CLI must NOT import MLX
-for target in "MeetingCompanionApp" "MeetingCompanionCLI"; do
+# 3. Keep model implementations in the worker.
+for target in "MeetingCompanionPlatform" "MeetingCompanionApp" "MeetingCompanionCLI"; do
     SRC_DIR="$PACKAGE_DIR/Sources/$target"
     if [[ -d "$SRC_DIR" ]]; then
-        echo "Checking MLX isolation in $SRC_DIR..."
-        MATCHES=$(grep -rnE "(import[[:space:]]+MLX\b|import[[:space:]]+MeetingTranscriptionPipeline\b)" "$SRC_DIR" 2>/dev/null || true)
+        echo "Checking model isolation in $SRC_DIR..."
+        MATCHES=$(grep -rnE "import[[:space:]]+(MLX|CoreML|MeetingTranscriptionPipeline)\b" "$SRC_DIR" 2>/dev/null || true)
         if [[ -n "$MATCHES" ]]; then
-            echo "FAIL: Target $target illegally imports MLX or MeetingTranscriptionPipeline:"
+            echo "FAIL: Target $target imports a worker-only model implementation:"
             echo "$MATCHES"
             FAILURES=$((FAILURES + 1))
         fi

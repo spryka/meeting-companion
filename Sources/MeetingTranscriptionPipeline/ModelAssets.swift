@@ -15,11 +15,11 @@ public struct ModelFileSpec: Sendable, Equatable {
 
 public struct ModelSpec: Sendable, Equatable {
     public let name: String
-    public let repo: String
+    public let repo: String?
     public let revision: String
     public let files: [ModelFileSpec]
 
-    public init(name: String, repo: String, revision: String, files: [ModelFileSpec]) {
+    public init(name: String, repo: String?, revision: String, files: [ModelFileSpec]) {
         self.name = name
         self.repo = repo
         self.revision = revision
@@ -87,6 +87,29 @@ public enum ModelAssets {
         return appSupport.appendingPathComponent("MeetingCompanion/native-models", isDirectory: true)
     }
 
+    /// Swift/MLX export with an FP16 Zapformer encoder and FP32 RNN-T decoder.
+    public static let multilingualSpec = ModelSpec(
+        name: RecognitionPipeline.multilingualV2RuEn.rawValue,
+        repo: "spryka/gigaam-multilingual-v2-mlx-swift",
+        revision: "7224a22a04f64db85a6afb05b6b4513033e3a1f0",
+        files: [
+            .init(filename: "config.json", sha256: "bb3127db3b163865d78dbe9bc63ef47d3b977066309cbaa4e2050dde8086ee6d"),
+            .init(filename: "encoder.mlxfn", sha256: "59ed0c252cc9430b9407d4804f34a03e1645cb1497004cdfa1652bb47fcd9daa"),
+            .init(filename: "initial.safetensors", sha256: "c6cf1f68551cc314db1d459e1cf2a5943cc52d45fd57b063a3ccff94264b0341"),
+            .init(filename: "predictor.mlxfn", sha256: "b2739f1c2a9c419f7927deb952826215c96f095fe2f05c5d6b6a1e88f641b8ca"),
+            .init(filename: "score.mlxfn", sha256: "a24db0b4f596fbcbf7976706a61bbc7246a885eb9f01f84b49faccc3675c7100")
+        ]
+    )
+
+    static func requiredModels(for pipeline: RecognitionPipeline) -> [ModelSpec] {
+        switch pipeline {
+        case .gigaamV3: [gigaamSpec, nemotronSpec]
+        case .gigaamV3Parakeet: [gigaamSpec, nemotronSpec, parakeetSpec]
+        case .multilingualV2RuEn: [multilingualSpec, nemotronSpec]
+        case .multilingualV2RuEnEDIAR: [multilingualSpec, nemotronSpec, voiceSpec]
+        }
+    }
+
     /// Computes the SHA-256 hex string of a file with streaming and cooperative cancellation support.
     public static func computeSHA256(
         at url: URL,
@@ -114,36 +137,51 @@ public enum ModelAssets {
     /// Checks availability and integrity of local models against pinned specifications.
     public static func checkAvailability(
         modelRoot: URL,
-        parakeet: Bool,
+        pipeline: RecognitionPipeline,
         verifyChecksums: Bool = true,
+        isCancelled: (@Sendable () -> Bool)? = nil,
         onProgress: (@Sendable (String) -> Void)? = nil
     ) -> (ready: Bool, missingFiles: [String]) {
-        var specs = [gigaamSpec, nemotronSpec]
-        if parakeet {
-            specs.append(parakeetSpec)
-        }
-        return checkAvailability(modelRoot: modelRoot, specs: specs,
-                                 verifyChecksums: verifyChecksums, onProgress: onProgress)
+        checkAvailability(modelRoot: modelRoot, specs: requiredModels(for: pipeline),
+                          verifyChecksums: verifyChecksums, isCancelled: isCancelled, onProgress: onProgress)
     }
 
-    private static func checkAvailability(
+    static func checkAvailability(
         modelRoot: URL, specs: [ModelSpec], verifyChecksums: Bool,
-        onProgress: (@Sendable (String) -> Void)?
+        isCancelled: (@Sendable () -> Bool)? = nil, onProgress: (@Sendable (String) -> Void)? = nil
     ) -> (ready: Bool, missingFiles: [String]) {
         let fm = FileManager.default
         var missing: [String] = []
         let totalFiles = specs.reduce(0) { $0 + $1.files.count }
         var currentFile = 0
         for spec in specs {
+            if isCancelled?() == true { return (false, missing) }
+            guard validPaths(in: spec) else {
+                missing.append("\(spec.name) (unsafe manifest path)")
+                continue
+            }
             let dir = modelRoot.appendingPathComponent(spec.name)
+            let directoryStatus = pathStatus(dir, in: modelRoot, leafType: .typeDirectory)
             for file in spec.files {
+                if isCancelled?() == true { return (false, missing) }
                 currentFile += 1
                 onProgress?("Проверка файла \(currentFile)/\(totalFiles): \(spec.name)/\(file.filename)" +
                     (verifyChecksums ? " (SHA-256)…" : "…"))
                 let fileURL = dir.appendingPathComponent(file.filename)
-                guard fm.fileExists(atPath: fileURL.path) else {
+                if isCancelled?() == true { return (false, missing) }
+                if directoryStatus == .unsafe {
+                    missing.append("\(spec.name)/\(file.filename) (unsafe model directory)")
+                    continue
+                }
+                switch pathStatus(fileURL, in: modelRoot, leafType: .typeRegular) {
+                case .missing:
                     missing.append("\(spec.name)/\(file.filename)")
                     continue
+                case .unsafe:
+                    missing.append("\(spec.name)/\(file.filename) (unsafe model file)")
+                    continue
+                case .valid:
+                    break
                 }
                 guard let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
                       let size = attrs[.size] as? Int64, size > 0 else {
@@ -152,18 +190,88 @@ public enum ModelAssets {
                 }
                 if verifyChecksums {
                     do {
-                        let actual = try computeSHA256(at: fileURL)
+                        let actual = try computeSHA256(at: fileURL, isCancelled: isCancelled)
                         if actual != file.sha256 {
                             missing.append("\(spec.name)/\(file.filename) (corrupt checksum)")
                         }
                     } catch {
+                        if isCancelled?() == true { return (false, missing) }
                         missing.append("\(spec.name)/\(file.filename) (unreadable)")
                     }
                 }
             }
+            if directoryStatus == .valid {
+                missing += unexpectedPackageEntries(spec, directory: dir).map { "\(spec.name)/\($0)" }
+            }
         }
 
-        return (missing.isEmpty, missing)
+        return (isCancelled?() != true && missing.isEmpty, missing)
+    }
+
+    private static func validPaths(in spec: ModelSpec) -> Bool {
+        func valid(_ path: String) -> Bool {
+            !path.contains("\\") && !path.contains("\0") &&
+                path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { part in
+                    !part.isEmpty && part != "." && part != ".."
+                }
+        }
+        return valid(spec.name) && !spec.name.contains("/") && spec.files.allSatisfy { valid($0.filename) }
+    }
+
+    private static func isDirectory(_ directory: URL, in root: URL) -> Bool {
+        pathStatus(directory, in: root, leafType: .typeDirectory) == .valid
+    }
+
+    private static func isRegularFile(_ file: URL, in root: URL) -> Bool {
+        pathStatus(file, in: root, leafType: .typeRegular) == .valid
+    }
+
+    private enum PathStatus { case valid, missing, unsafe }
+
+    private static func pathStatus(_ url: URL, in root: URL, leafType: FileAttributeType) -> PathStatus {
+        let root = root.standardizedFileURL
+        let rootComponents = root.pathComponents
+        let components = url.standardizedFileURL.pathComponents
+        guard components.count > rootComponents.count, components.starts(with: rootComponents) else { return .unsafe }
+        let leaf = components.count - 1
+        var current = root
+        for index in rootComponents.count...leaf {
+            current.appendPathComponent(components[index])
+            do {
+                let type = try FileManager.default.attributesOfItem(atPath: current.path)[.type] as? FileAttributeType
+                if type != (index == leaf ? leafType : .typeDirectory) { return .unsafe }
+            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                return .missing
+            } catch {
+                return .unsafe
+            }
+        }
+        return .valid
+    }
+
+    /// Core ML loads a whole compiled directory. Inspect only its pinned directories.
+    private static func unexpectedPackageEntries(_ spec: ModelSpec, directory: URL) -> [String] {
+        var childrenByDirectory: [String: Set<String>] = [:]
+        for file in spec.files {
+            let parts = file.filename.split(separator: "/")
+            guard let package = parts.first, package.hasSuffix(".mlmodelc") else { continue }
+            for index in 1..<parts.count {
+                childrenByDirectory[parts[..<index].joined(separator: "/"), default: []].insert(String(parts[index]))
+            }
+        }
+        var unexpected: [String] = []
+        for folder in childrenByDirectory.keys.sorted() {
+            let url = directory.appendingPathComponent(folder)
+            guard isDirectory(url, in: directory) else { continue } // Missing or unsafe parents are reported by the pinned file checks.
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else {
+                unexpected.append("\(folder) (unreadable package directory)")
+                continue
+            }
+            for name in names.sorted() where childrenByDirectory[folder]?.contains(name) != true {
+                unexpected.append("\(folder)/\(name) (unexpected package entry)")
+            }
+        }
+        return unexpected
     }
 
     /// Prepares the app-owned native model root.
@@ -173,14 +281,12 @@ public enum ModelAssets {
     public static func prepare(
         modelRoot: URL,
         sourceRoot: URL? = nil,
-        parakeet: Bool = true,
+        pipeline: RecognitionPipeline,
         allowDownload: Bool = true,
         isCancelled: (@Sendable () -> Bool)? = nil,
         onProgress: (@Sendable (String) -> Void)? = nil
     ) throws {
-        var specs = [gigaamSpec, nemotronSpec]
-        if parakeet { specs.append(parakeetSpec) }
-        try prepareModels(modelRoot: modelRoot, sourceRoot: sourceRoot, specs: specs,
+        try prepareModels(modelRoot: modelRoot, sourceRoot: sourceRoot, specs: requiredModels(for: pipeline),
                           allowDownload: allowDownload, isCancelled: isCancelled, onProgress: onProgress)
     }
 
@@ -192,13 +298,20 @@ public enum ModelAssets {
                           allowDownload: allowDownload, isCancelled: isCancelled, onProgress: onProgress)
     }
 
-    private static func prepareModels(
+    static func prepareModels(
         modelRoot: URL, sourceRoot: URL?, specs: [ModelSpec], allowDownload: Bool,
-        isCancelled: (@Sendable () -> Bool)?, onProgress: (@Sendable (String) -> Void)?
+        isCancelled: (@Sendable () -> Bool)? = nil, onProgress: (@Sendable (String) -> Void)? = nil,
+        verifyStaged: (ModelSpec, URL) throws -> Void = { _, _ in }
     ) throws {
-        if isCancelled?() == true {
-            throw PipelineError("cancelled")
+        func checkCancellation() throws {
+            if isCancelled?() == true { throw PipelineError("cancelled") }
         }
+        func localChecksum(at url: URL) throws -> String? {
+            let checksum = try? computeSHA256(at: url, isCancelled: isCancelled)
+            try checkCancellation()
+            return checksum
+        }
+        try checkCancellation()
 
         let fm = FileManager.default
 
@@ -211,10 +324,14 @@ public enum ModelAssets {
             )
         }
 
+        guard specs.allSatisfy(validPaths(in:)) else {
+            throw PipelineError("Недопустимый относительный путь в манифесте моделей.")
+        }
         let standardizedRoot = modelRoot.standardizedFileURL
-        let (initialReady, _) = checkAvailability(modelRoot: standardizedRoot, specs: specs, verifyChecksums: true, onProgress: onProgress)
+        let (initialReady, _) = checkAvailability(modelRoot: standardizedRoot, specs: specs, verifyChecksums: true, isCancelled: isCancelled, onProgress: onProgress)
+        try checkCancellation()
         if initialReady {
-            onProgress?("Все модели уже проверены и готовы.")
+            onProgress?("Все файлы моделей уже проверены.")
             return
         }
 
@@ -228,38 +345,21 @@ public enum ModelAssets {
             let finalDir = standardizedRoot.appendingPathComponent(spec.name)
 
             // Reject symlink directories that escape root or point outside
-            if fm.fileExists(atPath: finalDir.path) {
-                let attrs = try? fm.attributesOfItem(atPath: finalDir.path)
-                if let type = attrs?[.type] as? FileAttributeType, type == .typeSymbolicLink {
-                    throw NSError(
-                        domain: "ModelAssets",
-                        code: 3,
-                        userInfo: [NSLocalizedDescriptionKey: "Директория модели не может быть символической ссылкой: \(finalDir.path)"]
-                    )
-                }
-                guard finalDir.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(standardizedRoot.path) else {
-                    throw NSError(
-                        domain: "ModelAssets",
-                        code: 3,
-                        userInfo: [NSLocalizedDescriptionKey: "Директория модели выходит за пределы корня: \(finalDir.path)"]
-                    )
-                }
+            if (try? fm.attributesOfItem(atPath: finalDir.path)) != nil, !isDirectory(finalDir, in: standardizedRoot) {
+                throw NSError(domain: "ModelAssets", code: 3, userInfo: [
+                    NSLocalizedDescriptionKey: "Директория модели должна находиться в кэше и не может быть символической ссылкой: \(finalDir.path)"
+                ])
             }
 
             // Check if this model is already 100% complete and valid
-            let isComplete: Bool = {
-                for file in spec.files {
-                    let path = finalDir.appendingPathComponent(file.filename)
-                    guard fm.fileExists(atPath: path.path),
-                          let actual = try? computeSHA256(at: path, isCancelled: isCancelled),
-                          actual == file.sha256 else {
-                        return false
-                    }
-                }
-                return true
-            }()
+            let isComplete = try spec.files.allSatisfy { file in
+                let path = finalDir.appendingPathComponent(file.filename)
+                guard isRegularFile(path, in: standardizedRoot) else { return false }
+                return try localChecksum(at: path) == file.sha256
+            }
+            try checkCancellation()
 
-            if isComplete {
+            if isComplete, unexpectedPackageEntries(spec, directory: finalDir).isEmpty {
                 onProgress?("Модель \(spec.name) проверена.")
                 continue
             }
@@ -276,37 +376,44 @@ public enum ModelAssets {
                 }
             }
 
+            var verifiedSourceDirectories: Set<URL> = []
             for file in spec.files {
                 if isCancelled?() == true {
                     throw PipelineError("cancelled")
                 }
 
                 let destFile = stagingDir.appendingPathComponent(file.filename)
+                try fm.createDirectory(at: destFile.deletingLastPathComponent(), withIntermediateDirectories: true)
                 var fileAcquired = false
 
                 // 1. Try from sourceRoot if provided
                 if let source = sourceRoot {
-                    let srcCandidates = [
-                        source.appendingPathComponent(spec.name).appendingPathComponent(file.filename),
-                        source.appendingPathComponent(file.filename)
-                    ]
-                    for candidate in srcCandidates {
-                        if fm.fileExists(atPath: candidate.path),
-                           let actual = try? computeSHA256(at: candidate, isCancelled: isCancelled),
-                           actual == file.sha256 {
-                            try fm.copyItem(at: candidate, to: destFile)
-                            fileAcquired = true
-                            break
+                    for directory in [source.appendingPathComponent(spec.name), source] {
+                        let candidate = directory.appendingPathComponent(file.filename)
+                        switch pathStatus(candidate, in: source, leafType: .typeRegular) {
+                        case .missing: continue
+                        case .unsafe:
+                            throw PipelineError("Недопустимый путь в источнике модели \(spec.name): \(candidate.path)")
+                        case .valid: break
                         }
+                        guard try localChecksum(at: candidate) == file.sha256 else { continue }
+                        if verifiedSourceDirectories.insert(directory).inserted {
+                            let unexpected = unexpectedPackageEntries(spec, directory: directory)
+                            guard unexpected.isEmpty else {
+                                throw PipelineError("\(spec.name): " + unexpected.joined(separator: ", "))
+                            }
+                        }
+                        try fm.copyItem(at: candidate, to: destFile)
+                        fileAcquired = true
+                        break
                     }
                 }
 
                 // 2. Try from existing destination if present and valid
                 if !fileAcquired {
                     let existingFile = finalDir.appendingPathComponent(file.filename)
-                    if fm.fileExists(atPath: existingFile.path),
-                       let actual = try? computeSHA256(at: existingFile, isCancelled: isCancelled),
-                       actual == file.sha256 {
+                    if isRegularFile(existingFile, in: standardizedRoot),
+                       try localChecksum(at: existingFile) == file.sha256 {
                         try fm.copyItem(at: existingFile, to: destFile)
                         fileAcquired = true
                     }
@@ -314,6 +421,7 @@ public enum ModelAssets {
 
                 // 3. Download from Hugging Face if allowed
                 if !fileAcquired {
+                    try checkCancellation()
                     guard allowDownload else {
                         throw NSError(
                             domain: "ModelAssets",
@@ -321,8 +429,11 @@ public enum ModelAssets {
                             userInfo: [NSLocalizedDescriptionKey: "Файл \(spec.name)/\(file.filename) отсутствует и скачивание запрещено."]
                         )
                     }
-                    guard let downloadURL = URL(string: "https://huggingface.co/\(spec.repo)/resolve/\(spec.revision)/\(file.filename)") else {
-                        throw NSError(domain: "ModelAssets", code: 4, userInfo: [NSLocalizedDescriptionKey: "Некорректный URL для \(spec.repo)/\(file.filename)"])
+                    guard let repository = spec.repo else {
+                        throw PipelineError("Нужен локальный snapshot \(spec.name): отсутствует проверенный \(file.filename).")
+                    }
+                    guard let downloadURL = URL(string: "https://huggingface.co/\(repository)/resolve/\(spec.revision)/\(file.filename)") else {
+                        throw PipelineError("Некорректный URL для \(repository)/\(file.filename)")
                     }
                     onProgress?("Скачивание \(spec.name)/\(file.filename)...")
                     try download(
@@ -342,6 +453,9 @@ public enum ModelAssets {
                     throw PipelineError("cancelled")
                 }
                 let stagedPath = stagingDir.appendingPathComponent(file.filename)
+                guard isRegularFile(stagedPath, in: standardizedRoot) else {
+                    throw PipelineError("Недопустимый путь файла модели \(spec.name)/\(file.filename).")
+                }
                 let actual = try computeSHA256(at: stagedPath, isCancelled: isCancelled)
                 guard actual == file.sha256 else {
                     throw NSError(
@@ -352,32 +466,31 @@ public enum ModelAssets {
                 }
             }
 
+            let unexpected = unexpectedPackageEntries(spec, directory: stagingDir)
+            guard unexpected.isEmpty else {
+                throw PipelineError("\(spec.name): " + unexpected.joined(separator: ", "))
+            }
+            try verifyStaged(spec, stagingDir)
+            if isCancelled?() == true { throw PipelineError("cancelled") }
+
             // Atomic publication of stagingDir to finalDir
             if fm.fileExists(atPath: finalDir.path) {
                 // Use renamex_np with RENAME_SWAP for atomic exchange without crash window
                 let swapResult = renamex_np(stagingDir.path, finalDir.path, UInt32(RENAME_SWAP))
-                if swapResult == 0 {
-                    stagingSucceeded = true
-                    try? fm.removeItem(at: stagingDir)
-                } else {
-                    let backupDir = standardizedRoot.appendingPathComponent(".old-\(spec.name)-\(UUID().uuidString.prefix(8))")
-                    try fm.moveItem(at: finalDir, to: backupDir)
-                    do {
-                        try fm.moveItem(at: stagingDir, to: finalDir)
-                        stagingSucceeded = true
-                        try? fm.removeItem(at: backupDir)
-                    } catch {
-                        try? fm.moveItem(at: backupDir, to: finalDir)
-                        throw error
-                    }
+                guard swapResult == 0 else {
+                    let reason = String(cString: strerror(errno))
+                    throw PipelineError("Не удалось атомарно заменить модель \(spec.name): \(reason)")
                 }
+                stagingSucceeded = true
+                try? fm.removeItem(at: stagingDir)
             } else {
                 try fm.moveItem(at: stagingDir, to: finalDir)
                 stagingSucceeded = true
             }
         }
 
-        let (finalReady, missing) = checkAvailability(modelRoot: standardizedRoot, specs: specs, verifyChecksums: true, onProgress: onProgress)
+        let (finalReady, missing) = checkAvailability(modelRoot: standardizedRoot, specs: specs, verifyChecksums: true, isCancelled: isCancelled, onProgress: onProgress)
+        try checkCancellation()
         guard finalReady else {
             throw NSError(
                 domain: "ModelAssets",

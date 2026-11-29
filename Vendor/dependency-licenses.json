@@ -142,9 +142,43 @@
       "copyright": "Meta Platforms, Inc. and affiliates",
       "notice_path": "Vendor/LICENSES/zstd/COPYING",
       "license_path": "Vendor/LICENSES/zstd/LICENSE"
+    },
+    {
+      "name": "GigaAM Multilingual-v2 and MLX conversion",
+      "upstream_repo": "https://huggingface.co/aystream/GigaAM-Multilingual-v2-mlx",
+      "revision": "7b1658a966fe1d448d7545dc4270b81835629b78",
+      "license": "MIT",
+      "spdx": "MIT",
+      "license_path": "Vendor/LICENSES/gigaam-multilingual/Giga-LICENSE"
+    },
+    {
+      "name": "gigaam-mlx graph export",
+      "upstream_repo": "https://github.com/aystream/gigaam-mlx",
+      "revision": "3cc96995b7e5d8b5e427933f35b089670567eef6",
+      "license": "MIT",
+      "spdx": "MIT",
+      "license_path": "Vendor/LICENSES/gigaam-multilingual/MLX-port-LICENSE"
     }
   ],
   "embedded_licenses": [
+    {
+      "component": "eDIAR",
+      "parent_package": "MeetingTranscriptionPipeline",
+      "relative_origin_path": "emeans_diar/clustering.py",
+      "license": "Apache-2.0",
+      "spdx": "Apache-2.0",
+      "license_path": "Vendor/LICENSES/ediar/LICENSE",
+      "notice_path": "Vendor/LICENSES/ediar/NOTICE"
+    },
+    {
+      "component": "Faiss E-means",
+      "parent_package": "eDIAR",
+      "relative_origin_path": "contrib/e_means",
+      "license": "MIT",
+      "spdx": "MIT",
+      "copyright": "Facebook, Inc. and its affiliates",
+      "license_path": "Vendor/LICENSES/ediar/faiss-LICENSE"
+    },
     {
       "component": "metal-cpp",
       "parent_package": "mlx-swift",

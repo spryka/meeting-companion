@@ -85,7 +85,6 @@ struct RecorderSettingsView: View {
         }
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
             model.refreshAccess()
-            model.refreshPreparationProgress()
         }
     }
 
@@ -207,24 +206,28 @@ struct RecorderSettingsView: View {
     private var transcription: some View {
         Group {
             ODSettingsGroup {
-                ODSettingsToggle("Улучшать технические термины", hint: "Дополнительная модель Parakeet, около 740 МБ.", isOn: $model.improveTerms)
-                    .disabled(!model.canChangeTranscriptionModels)
+                ODSettingsPicker(title: "Пайплайн распознавания", selection: $model.recognitionPipeline,
+                    options: RecognitionPipeline.allCases.map { ($0.title, $0) })
+                    .disabled(!model.canSelectRecognitionPipeline)
             } header: {
                 Text("Распознавание")
             } footer: {
-                Text("Parakeet — дополнительная модель, около 740 МБ. Возможны неверные замены; исходный текст GigaAM сохраняется в raw/.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if model.recognitionPipeline.usesParakeet {
+                    Text("Parakeet — дополнительная модель, около 740 МБ. Возможны неверные замены. Исходный текст GigaAM сохраняется в raw/.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             ODSettingsGroup {
                 LabeledContent {
                     Text(model.diagnosticStatusText).font(.system(size: 12)).foregroundStyle(model.transcriptionReady ? ODColors.green : ODColors.muted)
                 } label: {
-                    ODSettingsLabel("Состояние моделей", hint: "Готовность локального распознавания.")
+                    ODSettingsLabel("Состояние моделей", hint: model.recognitionPipeline.modelTitles.joined(separator: " · "))
                 }
                 if let summary = model.diagnosticSummary {
                     Text(summary).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 LabeledContent {
                     HStack(spacing: 8) {
@@ -235,12 +238,6 @@ struct RecorderSettingsView: View {
                     ODSettingsLabel("Подготовка транскрибации", hint: "Проверить модели или скачать компоненты.")
                 }
                 .disabled(!model.canChangeTranscriptionModels)
-                if let progress = model.preparationProgress {
-                    LabeledContent("Файлы подготовки", value: "\(progress.fileCount) (\(ByteCountFormatter.string(fromByteCount: progress.bytes, countStyle: .file)))")
-                    if let changed = progress.lastModified {
-                        LabeledContent("Последнее изменение") { Text(changed, style: .relative) }
-                    }
-                }
             } header: {
                 Text("Модели и окружение")
             } footer: {
@@ -673,8 +670,7 @@ private struct ODSettingsPicker<Selection: Hashable>: View {
     @Binding var selection: Selection
     let options: [(String, Selection)]
     var body: some View {
-        HStack(spacing: 20) {
-            ODSettingsLabel(title, hint: hint)
+        LabeledContent {
             Menu {
                 ForEach(options.indices, id: \.self) { index in
                     Button { selection = options[index].1 } label: {
@@ -684,14 +680,16 @@ private struct ODSettingsPicker<Selection: Hashable>: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    Text(options.first { $0.1 == selection }?.0 ?? "Не выбран").lineLimit(1)
+                    Text(options.first { $0.1 == selection }?.0 ?? "Не выбран").lineLimit(2)
                     Image(systemName: "chevron.down").font(.system(size: 9))
                 }.font(.system(size: 13)).padding(8).frame(minWidth: 124)
                     .background(ODColors.surface, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ODColors.line))
                     .contentShape(Rectangle())
             }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                .fixedSize().frame(maxWidth: 232, alignment: .trailing).accessibilityLabel(title)
+                .frame(maxWidth: 300, alignment: .trailing).accessibilityLabel(title)
+        } label: {
+            ODSettingsLabel(title, hint: hint)
         }
     }
 }
