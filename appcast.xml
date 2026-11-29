@@ -5,6 +5,16 @@
         <description>Обновления Meeting Companion для Apple Silicon</description>
         <language>ru</language>
         <item>
+            <title>2.4.0-beta.3</title>
+            <pubDate>Mon, 30 Nov 2026 01:54:14 +0300</pubDate>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>113</sparkle:version>
+            <sparkle:shortVersionString>2.4.0-beta.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/spryka/meeting-companion/releases/download/v2.4.0-beta.3/Meeting-Companion-2.4.0-beta.3-arm64.zip" length="18533350" type="application/octet-stream" sparkle:edSignature="/FgYQF2tNQXLZA02ZQZSh4kwFyRSsUqSC+UD51wXDJ48ih4jjGIJHq/egtWnV+QgZCuQWexrlb2bVkNaO8xDCA=="/>
+        </item>
+        <item>
             <title>2.3.0</title>
             <description><![CDATA[<ul><li>В «Настройки → Запись → Автоочистка» появились два независимых срока для выбранной библиотеки. Оба правила изначально выключены. Проверка запускается после сохранения новой записи, сроки отсчитываются от начала каждой встречи.</li><li>«Удалять исходные аудиофайлы» предлагает 14 дней. У готовой встречи сохраняются сжатая аудиозапись, расшифровка и правки. Её можно слушать и редактировать, повторное распознавание после удаления исходных дорожек недоступно.</li><li>«Удалять встречу целиком» предлагает 6 календарных месяцев. По истечении срока папка встречи безвозвратно удаляется вместе с аудио, текстом, правками и вложениями. Файлы, экспортированные в другие папки, сохраняются.</li><li>При включении правила или сокращении срока настройки показывают, сколько встреч уже подходит под очистку. Можно сразу нажать «Готово», пока подсчёт идёт в фоне.</li><li>Исправлен возврат клавиатурного фокуса в библиотеку после закрытия настроек.</li></ul>]]></description>
             <pubDate>Fri, 27 Nov 2026 15:50:48 +0300</pubDate>
