@@ -87,14 +87,14 @@ public enum ModelAssets {
         return appSupport.appendingPathComponent("MeetingCompanion/native-models", isDirectory: true)
     }
 
-    /// Generated MLX graphs. The upstream MLX repository supplies weights for the export.
+    /// Swift/MLX export with an FP16 Zapformer encoder and FP32 RNN-T decoder.
     public static let multilingualSpec = ModelSpec(
         name: RecognitionPipeline.multilingualV2RuEn.rawValue,
-        repo: nil,
-        revision: "7b1658a966fe1d448d7545dc4270b81835629b78",
+        repo: "spryka/gigaam-multilingual-v2-mlx-swift",
+        revision: "7224a22a04f64db85a6afb05b6b4513033e3a1f0",
         files: [
             .init(filename: "config.json", sha256: "bb3127db3b163865d78dbe9bc63ef47d3b977066309cbaa4e2050dde8086ee6d"),
-            .init(filename: "encoder.mlxfn", sha256: "3fc5cee386b5d999255fd3045b81c83995a99a6fbd89ae8850f62f5be2815fdb"),
+            .init(filename: "encoder.mlxfn", sha256: "59ed0c252cc9430b9407d4804f34a03e1645cb1497004cdfa1652bb47fcd9daa"),
             .init(filename: "initial.safetensors", sha256: "c6cf1f68551cc314db1d459e1cf2a5943cc52d45fd57b063a3ccff94264b0341"),
             .init(filename: "predictor.mlxfn", sha256: "b2739f1c2a9c419f7927deb952826215c96f095fe2f05c5d6b6a1e88f641b8ca"),
             .init(filename: "score.mlxfn", sha256: "a24db0b4f596fbcbf7976706a61bbc7246a885eb9f01f84b49faccc3675c7100")

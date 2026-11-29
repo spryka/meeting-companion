@@ -101,12 +101,7 @@ Inference SHALL использовать local directory API без сетевы
 
 ### Requirement: Pinned product inference profile
 
-Worker SHALL использовать pinned profile из design: GigaAM v3 F16 weights с F32
-FFT frontend/activations, Nemotron исходного BF16 checkpoint и
-необязательный Parakeet Q8/group64 с F16 waveform/dense. GigaAM v3 SHALL не
-расширять весь weight cache в F32. Multilingual-v2 ru-en SHALL иметь отдельный
-pinned профиль модели и совместимого с runtime графа. Артефакт SHALL фиксировать
-языковую подсказку ru-en и голову e2e.
+Worker SHALL использовать профили из design. Для GigaAM v3 веса остаются в F16, FFT и активации работают в F32. Nemotron использует исходный BF16 checkpoint, опциональный Parakeet — Q8/group64 с F16 waveform/dense. Для Multilingual-v2 закреплены совместимые с runtime графы Zapformer FP16 и RNN-T e2e FP32. Артефакт фиксирует подсказку ru-en, точность компонентов и SHA-256 файлов.
 
 #### Scenario: No silent precision change
 - **WHEN** готовится или загружается профиль worker
