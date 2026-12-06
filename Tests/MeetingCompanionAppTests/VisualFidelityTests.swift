@@ -599,9 +599,9 @@ private final class SyntheticLevels: AudioLevelMonitoring, @unchecked Sendable {
                 }
                 model.recognitionPipeline = .gigaamV3
                 #expect(model.capsuleProgress?.pipeline == .multilingualV2RuEnEDIAR)
-                #expect(model.capsuleProgress?.currentModel == "eDIAR")
+                #expect(model.capsuleProgress?.currentModel == "Nemotron + WeSpeaker")
                 #expect(model.capsuleProgress?.localFraction == nil)
-                #expect(model.transcriptionStatus == "Разделение голосов eDIAR · системный звук…")
+                #expect(model.transcriptionStatus == "Разделение голосов Nemotron + WeSpeaker · системный звук…")
             } else if let preset {
                 await runner.emit(.init(stage: .diarization, channel: "host", completed: 0, total: 0, state: .completed))
                 await runner.emit(.init(stage: .diarization, channel: "remote", completed: 12, total: 25))

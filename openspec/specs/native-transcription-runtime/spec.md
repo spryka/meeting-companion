@@ -28,26 +28,44 @@ SwiftUI, Combine, AVFoundation, ScreenCaptureKit и MLX. App/CLI SHALL испо�
 
 ### Requirement: Application-owned processing lifecycle
 
-Application service SHALL владеть единственной последовательной очередью
-export/transcription, состоянием jobs и историей независимо от окон. Настройки
-SHALL фиксироваться при enqueue. Capture SHALL работать независимо от очереди;
-process I/O, обработка аудио и чтение больших файлов SHALL выполняться вне MainActor.
+Application service SHALL владеть последовательной очередью export/transcription, состоянием заданий и историей независимо от окон. Настройки фиксируются при enqueue, кроме пайплайна: приложение фиксирует его при старте задания до подготовки входа и сохраняет до завершения, отмены или ошибки. Capture работает независимо от очереди. Process I/O, обработка аудио и чтение больших файлов выполняются вне MainActor.
 
 #### Scenario: Close and reopen the processing UI
-- **GIVEN** job выполняется с зафиксированными Parakeet/AEC settings
+- **GIVEN** job выполняется с зафиксированным пайплайном и настройкой AEC
 - **WHEN** окно закрыто, настройки UI изменены и создан новый view model
 - **THEN** тот же job продолжается с прежними settings, новый подписчик получает текущий snapshot
 - **AND** завершение сохраняется в общей истории; новый worker для того же job не запускается
 
 #### Scenario: Cancel and retry without stale updates
 - **WHEN** job явно отменён и после подтверждённого завершения worker запрошен retry
-- **THEN** retry получает собственную идентичность, поздние события предыдущего запуска не меняют его состояние
-- **AND** завершённой считается только обработка с успешным exit и проверенными опубликованными артефактами
+- **THEN** retry получает собственную идентичность и фиксирует актуальный пайплайн при старте, поздние события предыдущего запуска не меняют его состояние
+- **AND** проверенный атомарно опубликованный результат означает завершение, в том числе с предупреждением при прерванном подтверждении exit; до публикации отмена или сбой сохраняют предыдущий результат
 
 #### Scenario: History persistence fails
 - **WHEN** application service не может сохранить metadata или выбор версии
 - **THEN** ошибка доступна UI/CLI через application state, успешное сохранение не заявляется
 - **AND** прежние результаты/правки/аудио сохраняются, повторная команда использует текущее подтверждённое состояние
+
+#### Scenario: Change selection while another job waits
+
+- **GIVEN** задание A уже запущено с GigaAM v3, а задание B ожидает в очереди
+- **WHEN** пользователь выбирает GigaAM Multilingual-v2 ru-en до старта B
+- **THEN** A завершает работу с GigaAM v3, а B при старте фиксирует Multilingual-v2 ru-en
+- **AND** изменение выбора после старта B не меняет его worker, модель или маршрут
+
+#### Scenario: Explicit reprocessing with missing assets
+
+- **GIVEN** запись уже имеет результат и точную пару исходных WAV, а после смены режима выбранный набор моделей недоступен
+- **WHEN** пользователь явно повторяет распознавание
+- **THEN** попытка сообщает, какой набор нужно подготовить, сохраняет прежний результат, правки и аудио и допускает повтор после подготовки
+- **AND** никакая другая модель не запускается вместо выбранной; смена настройки сама не запускает обработку
+
+#### Scenario: Reprocess a completed recording with another pipeline
+
+- **GIVEN** запись уже обработана GigaAM v3, исходные WAV доступны и подготовлен Multilingual-v2 ru-en
+- **WHEN** пользователь выбирает Multilingual-v2 ru-en и явно запускает «Повторно распознать»
+- **THEN** новый worker использует Multilingual-v2 ru-en и публикует новый текущий результат
+- **AND** прежняя публикация и её сохранённые правки остаются на диске
 
 ### Requirement: Reuse editor and recording boundaries
 
@@ -86,17 +104,13 @@ uv и shell launcher. Модели и MLX SHALL находиться тольк�
 
 ### Requirement: Model-scoped lifetime and independent source state
 
-Worker SHALL выполнять Nemotron с отбором окон → GigaAM → необязательный Parakeet,
-последовательно обрабатывая host и remote одной загруженной моделью на этапе.
-Worker SHALL создавать чистое inference state для каждого источника, сохранять
-раздельные метки голосов и освобождать модель/state/tensors до следующей модели.
-Исходный GigaAM с назначенными спикерами SHALL сохраняться в staging до Parakeet.
+Worker SHALL выполнять Nemotron с отбором окон (и сегментный WeSpeaker для пресета `+ WeSpeaker`) → выбранный ASR → Parakeet только для GigaAM v3 + Parakeet, последовательно обрабатывая host и remote одной загруженной моделью на этапе. Worker SHALL создавать чистое state для каждого источника, сохранять раздельные метки голосов и освобождать модель/tensors до следующей модели; baseline ASR SHALL сохраняться до Parakeet.
 
 #### Scenario: One load per enabled model
-- **GIVEN** две непустые дорожки и все три модели требуются для inference
+- **GIVEN** две непустые дорожки и выбран один из поддерживаемых пайплайнов
 - **WHEN** запись успешно обработана
-- **THEN** каждая модель загружена один раз, всего три загрузки, без дополнительной модели определения речи
-- **AND** отключённый Parakeet не загружается, inference разных источников не выполняется одновременно
+- **THEN** каждая нужная модель загружена один раз: две загрузки в GigaAM v3 и Multilingual-v2 ru-en, три в GigaAM v3 + Parakeet и Multilingual-v2 ru-en + WeSpeaker
+- **AND** отключённые модели не загружаются, inference разных источников не выполняется одновременно
 
 #### Scenario: Source state isolation
 - **WHEN** источники обработаны одной моделью в прямом и обратном порядке
@@ -110,9 +124,7 @@ Worker SHALL создавать чистое inference state для каждог
 
 ### Requirement: Explicit preparation and offline inference
 
-Система SHALL скачивать только веса pinned manifest при явной подготовке,
-проверять immutable revision, файлы и SHA-256 и публиковать snapshot атомарно.
-Inference SHALL использовать local directory API без сетевых запросов.
+Система SHALL скачивать только веса pinned manifest при явной подготовке, проверять immutable revision, файлы и SHA-256 и публиковать snapshot атомарно. Inference SHALL использовать local directory API без сетевых запросов.
 
 #### Scenario: Empty isolated cache
 - **GIVEN** app-owned cache пуст и Python/uv отсутствуют
@@ -122,7 +134,7 @@ Inference SHALL использовать local directory API без сетевы
 
 #### Scenario: Offline run
 - **GIVEN** snapshots подготовлены и сеть для test process недоступна
-- **WHEN** выполняются диагностика и полная обработка с Parakeet on/off
+- **WHEN** выполняются диагностика и полная обработка для поддерживаемых пайплайнов
 - **THEN** результат формируется только локально без попыток скачивания
 
 #### Scenario: Missing or corrupted model
@@ -138,8 +150,8 @@ Inference SHALL использовать local directory API без сетевы
 
 #### Scenario: Only active model assets are prepared
 - **GIVEN** чистая изолированная папка моделей
-- **WHEN** выполняются проверка и явная подготовка с Parakeet on/off
-- **THEN** manifest, file counts и запросы загрузки содержат только GigaAM, Nemotron и выбранный Parakeet
+- **WHEN** выполняются проверка и явная подготовка для поддерживаемых пайплайнов
+- **THEN** manifest, file counts и запросы загрузки содержат только общий Nemotron, ASR выбранного пайплайна, Parakeet только для v3 + Parakeet и WeSpeaker для + WeSpeaker
 - **AND** посторонние ранее сохранённые файлы не читаются, не скачиваются и не удаляются
 
 ### Requirement: Preserve source timeline and window plan
@@ -185,10 +197,7 @@ Worker SHALL использовать объединение интервало�
 
 ### Requirement: Pinned product inference profile
 
-Worker SHALL использовать pinned profile из design: GigaAM F16 weights с F32
-FFT frontend/activations, Nemotron исходного BF16 checkpoint и
-необязательный Parakeet Q8/group64 с F16 waveform/dense. GigaAM SHALL не
-расширять весь weight cache в F32.
+Worker SHALL использовать профили из design. Для GigaAM v3 веса остаются в F16, FFT и активации работают в F32. Nemotron использует исходный BF16 checkpoint, опциональный Parakeet — Q8/group64 с F16 waveform/dense. Для Multilingual-v2 закреплены совместимые с runtime графы Zapformer FP16 и RNN-T e2e FP32. Артефакт фиксирует подсказку ru-en, точность компонентов и SHA-256 файлов.
 
 #### Scenario: No silent precision change
 - **WHEN** готовится или загружается профиль worker
@@ -450,3 +459,171 @@ inference SHALL работать offline. Распространение вес�
 - **WHEN** voice job выполняется без сети после подготовки
 - **THEN** используются только проверенные закреплённые локальные assets и bundled Metal resources
 - **AND** отмена не удаляет каталог профилей и shared caches
+
+### Requirement: Multilingual-v2 local recognition
+
+Worker SHALL выполнять Multilingual-v2 с Zapformer и RNN-T e2e в Swift/MLX. Этот режим SHALL использовать Nemotron, общую сетку окон и правила владения перекрытиями. Адаптер SHALL сохранять разметку слов Multilingual-v2, переносить её на общую шкалу записи и проверять конечность, порядок и границы.
+
+#### Scenario: Delayed punctuation after a spoken word
+
+- **GIVEN** декодер добавил к слову знак препинания после паузы более 0.5 с с момента последнего текстового токена
+- **WHEN** worker определяет границы слова
+- **THEN** знак сохраняется в тексте, а его поздний кадр не продлевает слово
+- **AND** близкая пунктуация и поздняя произнесённая часть слова сохраняют своё время
+
+#### Scenario: Recognize two tracks with Multilingual-v2
+
+- **GIVEN** подготовлены Nemotron и Multilingual-v2 ru-en
+- **WHEN** выбранный режим запускается без сети
+- **THEN** worker обрабатывает обе дорожки с ru-en, публикует слова с таймкодами и сохраняет общий baseline
+- **AND** GigaAM v3 и Parakeet не требуются и не загружаются, код Python не исполняется
+
+#### Scenario: Selected graph is incompatible
+
+- **GIVEN** локальные файлы графа повреждены или несовместимы с поставляемым MLX runtime
+- **WHEN** выполняется проверка или worker пытается загрузить этот режим
+- **THEN** ошибка относится к Multilingual-v2 ru-en, готовность или успешная новая публикация не объявляется
+
+### Requirement: Offline eDIAR recognition pipeline
+
+Пресет `gigaam-multilingual-v2-ru-en-ediar` («GigaAM Multilingual-v2 ru-en + WeSpeaker») SHALL использовать закреплённый ASR Multilingual‑v2 ru-en и сегментный `Nemotron + WeSpeaker` в отдельном Swift worker. Application SHALL фиксировать пресет до подготовки аудио. Worker SHALL брать ту же recognition-дорожку для диаризации и ASR, включая результат AEC. Число голосов SHALL выводиться из аудио без границы по календарю.
+
+#### Scenario: Select eDIAR for a retry
+
+- **GIVEN** обрабатывается запись с пресетом Multilingual-v2 ru-en и Nemotron
+- **WHEN** пользователь выбирает «GigaAM Multilingual-v2 ru-en + WeSpeaker» (`gigaam-multilingual-v2-ru-en-ediar`) и после завершения явно запускает повтор
+- **THEN** активное задание завершает прежний маршрут, повтор получает новый ID и фиксирует `Nemotron + WeSpeaker`
+- **AND** оба задания используют один ASR-профиль Multilingual‑v2 ru-en и штатный порядок назначения слов и публикации
+
+#### Scenario: Independent sources with overlap and a guest
+
+- **GIVEN** системная дорожка содержит девять групп, голос гостя вне списка приглашённых и перекрытие, а микрофон содержит другие голоса
+- **WHEN** worker выполняет `Nemotron + WeSpeaker` и назначает голоса словам
+- **THEN** метки и число голосов отражают независимые результаты по источникам, исходная абсолютная шкала и интервалы перекрытий сохранены
+- **AND** календарный список и отсутствие календаря дают одинаковые интервалы на том же аудио
+
+#### Scenario: Local execution and model lifetime
+
+- **GIVEN** подготовлены все обязательные локальные модели
+- **WHEN** worker обрабатывает оба источника при недоступной сети
+- **THEN** он завершает диаризацию в Swift/MLX, переиспользует веса внутри каждого этапа с изоляцией источников и освобождает модели диаризации до ASR
+- **AND** чтение аудио и расчёт RMS ограничены рабочим блоком, а кластеризация работает на уровне целых реплик всей дорожки
+
+### Requirement: eDIAR window selection and failure isolation
+
+Worker SHALL подавать интервалы `Nemotron + WeSpeaker` в общий gate окон 25/24 и в действующую логику назначения голоса. Gate SHALL допускать все исходные окна источника при пустых или недоступных интервалах. Ошибка исполнения SHALL быть локальной для источника. Отмена SHALL проходить через общий механизм отмены задания.
+
+#### Scenario: Original windows and clean identity samples
+
+- **GIVEN** диаризатор пресета `+ WeSpeaker` вернул валидные интервалы с перекрытием
+- **WHEN** worker выбирает ASR-окна, назначает слова и формирует доступные сигналы качества
+- **THEN** строгое пересечение с речью допускает целое окно на исходной шкале, а интервалы речи и перекрытий доступны существующему отбору чистых подокон
+- **AND** при включённых автоименах действующий WeSpeaker worker извлекает признаки из подокон прежним способом, применяет совместимые профили и сохраняет ручной приоритет
+
+#### Scenario: Runtime failure and silence
+
+- **GIVEN** модели прошли подготовку и один источник завершился ошибкой диаризации
+- **WHEN** worker рассчитывает план окон для обоих источников
+- **THEN** он допускает все окна сбойного источника с предупреждением для него и использует собственные интервалы второго
+- **AND** успешно подтверждённое отсутствие речи допускает все окна с числом голосов 0, а сбой с неполной разметкой сохраняет неизвестное число
+
+#### Scenario: Cancel during diarization
+
+- **WHEN** обработка отменена во время выдачи вероятностей, извлечения признаков или кластеризации
+- **THEN** worker завершает отменённое задание штатным путём без публикации неполного результата
+
+### Requirement: Retire the experimental Community-1 preset
+
+The application and worker SHALL expose four recognition presets and SHALL preserve the provenance of existing transcripts.
+
+#### Scenario: Open a local beta library
+
+- **GIVEN** a local beta saved a transcript with Community-1 diarization
+- **WHEN** the user opens that transcript after updating
+- **THEN** the document retains its original diarization model
+
+#### Scenario: Explicit worker selection
+
+- **WHEN** a caller supplies the retired preset identifier to the worker
+- **THEN** the worker rejects it and its help lists only the supported presets
+
+### Requirement: Silence-safe WeSpeaker segment extraction for eDIAR
+
+Для пресета `gigaam-multilingual-v2-ru-en-ediar` worker SHALL выполнять один проход `Nemotron` (`corePosteriors80ms`) и извлекать `WeSpeaker ResNet34-LM` только по сегментам речи (без плотного ResNet-прохода по тишине), масштабируя мощность в новом режиме на `0.25` до пола `1e-10`, маскируя цифровую тишину в CMN и отсекая пики адаптивным RMS; `VoiceEmbeddingWorker` SHALL сохранять прежний путь и `embeddingSpaceID`.
+
+#### Scenario: Digital silence from Core Audio Tap or DTX does not collapse speakers
+
+- **GIVEN** на входе источника присутствует 40% и более точных нулевых семплов (цифровая тишина DTX / мьюта / Tap) и несколько разных голосов, в том числе тихих около порога `1e-10`
+- **WHEN** worker извлекает сегментные признаки WeSpeaker с `maskDigitalSilence = true` (`×0.25` мощности до `1e-10` и маскирование тишины в CMN) и выполняет кластеризацию целых реплик
+- **THEN** кадры цифровой тишины исключаются из расчёта среднего CMN, mel-признаки совпадают с Python-эталоном в заданном допуске и не смещают спектральные признаки речи
+- **AND** отличные по голосу участники разделяются в отдельные кластеры без ложного схлопывания
+
+#### Scenario: Adaptive RMS floor rejects silence spikes without dropping quiet microphones
+
+- **GIVEN** дорожка с нормальной громкостью (`p90_rms ~ 0.10`, ложный спайк тишины `-64 dBFS` с `rms < 0.001`) и отдельная тихая гарнитурная дорожка уровня `-47..-55 dBFS` (где живые сегменты имеют `rms ~ 0.0015..0.003`)
+- **WHEN** вычисляется адаптивный порог `min(0.001, max(1e-4, 0.02 * p90_rms))` для фильтрации сольных подокон и overflow-кандидатов
+- **THEN** ложный пик тишины на обычной дорожке отфильтровывается и не создаёт лишнего спикера, а живые реплики на тихом микрофоне сохраняют опорные эмбеддинги
+
+#### Scenario: Voice identification embedding space stays bit-compatible
+
+- **GIVEN** подготовлены общие веса `voice/model.safetensors` и существующий каталог `VoiceProfiles`
+- **WHEN** автоимена вызывают `VoiceEmbeddingWorker` после завершения диаризации на том же PCM
+- **THEN** `VoiceEmbeddingWorker` использует прежний путь `MelFeatureExtractor` (`maskDigitalSilence = false`, без новой компенсации `0.25` и новых проверок длины `< 400`), выдаёт побитово прежний эмбеддинг и сохраняет `embeddingSpaceID` без миграции профилей
+
+### Requirement: Whole-turn agglomerative clustering and >8 overflow rescue
+
+Кластеризация SHALL работать на уровне целых реплик (без разрезания сольных участков по слотам Nemotron), удерживать односпикерную дорожку (`core_slots <= 1`, `core p10 >= 0.35`), поглощать одиночный осколок `< 3.0 с` в том же слоте с `cos >= 0.28`, разделять `>8` голосов с overflow (`max < 0.50 & sum >= 0.55`) и редких гостей (`>= 2.0 с`) без 15%-порога слота, применять пороги периферии (`0.50 / 0.35`) и `120.0 с` fallback cap.
+
+#### Scenario: Saturated >8-speaker meeting rescues overflow speech and separates rare guests
+
+- **GIVEN** в одной дорожке активно более восьми говорящих, все восемь слотов Nemotron насыщены, часть речи размыта между слотами (`max < 0.50`, `sum >= 0.55`), и присутствует редкий участник с чистой речью от `2.0 с` (менее 15% кадров слота)
+- **WHEN** кластеризатор строит реплики, перехватывает `>8` overflow-участки на виртуальный слот и объединяет ядро по UPGMA с последующей проверкой кросс-слотовых и локальных слияний
+- **THEN** overflow-участки атрибутируются к верному голосу по эмбеддингу или ближайшему речевому контексту, редкий участник не отбрасывается порогом доли слота, а fallback в тот же физический слот ограничен расстоянием `120.0 с`
+- **AND** интервалы сохраняют абсолютные временные метки и одновременную речь разных спикеров без ограничения 8 голосами и без внутрифразовых разрезов на сольных участках физических слотов
+
+#### Scenario: Single-speaker track stays unified
+
+- **GIVEN** все базовые (`>= 2.0 с`) реплики дорожки принадлежат не более чем одному физическому слоту Nemotron (`core_slots <= 1`, пустые всплески слотов без core-реплик игнорируются) и 10-й процентиль попарного косинусного сходства базовых реплик не ниже `0.35` (или базовых реплик меньше четырёх)
+- **WHEN** запускается кластеризация дорожки
+- **THEN** срабатывает защита односпикерной записи и все реплики источника объединяются в один кластер `speaker = 0`
+
+#### Scenario: Same-slot short singleton outlier is absorbed without losing distinct rare voices
+
+- **GIVEN** на многослотовой дорожке одиночный кластер (`n_core == 1`, `< 3.0 с`) разделяет доминирующий физический слот с крупным кластером (`>= 4.0 с`) при сходстве центроидов `>= 0.28` и одновременно присутствует редкий другой голос с `cos < 0.28`
+- **WHEN** выполняется этап поглощения мелких кластеров
+- **THEN** одиночный осколок с `cos >= 0.28` поглощается в крупный кластер того же слота, а отдельный голос с `cos < 0.28` сохраняется как самостоятельный спикер
+
+#### Scenario: Short peripheral turns require confidence before overriding their Nemotron slot
+
+- **GIVEN** периферийная реплика имеет чистую длительность менее `0.96 с` и косинусное сходство `0.41` к чужому кластеру при наличии активного собственного слота Nemotron в пределах окна fallback
+- **WHEN** выполняется этап назначения периферийных реплик
+- **THEN** при пороге `< 0.96 с` равном `0.50` реплика не переносится в чужой кластер по шумному сходству и наследует кластер ближайшей уверенной реплики своего слота
+
+#### Scenario: Overlapping turns with identical assigned speaker stay valid
+
+- **GIVEN** две одновременные реплики с пересечением более 3 кадров (`> 0.24 с`) получают одну и ту же твёрдую метку кластера (`1-hot`)
+- **WHEN** формируются итоговые интервалы диаризации и маска `PipelineRunner.voiceIntervals`
+- **THEN** переназначение по второму недостижимому score не выполняется, интервалы обеих реплик сохраняются с этим спикером, а `voiceIntervals` не регистрирует ложное перекрытие разных голосов
+
+### Requirement: Turn-clustered diarization lifecycle, failure isolation and dead-code removal
+
+Worker SHALL выполнять этап последовательно (`Nemotron → выгрузка → WeSpeaker → выгрузка → ASR`) с изоляцией `host`/`remote` и отменой. Тишина SHALL давать `0` голосов, короткая речь без подокон — бинаризованный Nemotron, overflow-речь без ядра — интервалы overflow, а невалидный вход или потеря активного хвоста — локальный сбой с допуском 25/24 окон. Весь dead code `KyuDan1/eDIAR`, `EMeans.swift` и `ediar-mel80.f32` SHALL быть удалён.
+
+#### Scenario: Confirmed silence, short speech, overflow-only and invalid inputs have distinct outcomes
+
+- **GIVEN** независимые входы: (a) нулевой или `T == 0` при `partialFramePeak <= 0.4`; (b) `T == 0` при `partialFramePeak > 0.4`; (c) не-конечные значения, вне `[0, 1]` или длина `probabilities` не кратна 8; (d) активная речь `>= 0.50` без подокон WeSpeaker; (e) `T > 0` с пустым итоговым выходом (в т.ч. после клиппинга) при `partialFramePeak > 0.55` или `max >= 0.50`; (f) только `ov_turns` при `core` пустом
+- **WHEN** вызывается кластеризатор нового движка и проверка `PipelineRunner`
+- **THEN** (a) даёт `[]` (`completed`, `voiceCount = 0`, все окна); (b, c, e) дают локальный сбой источника (`failed`, `voiceCount = nil`, все окна и warning); (d) возвращает бинаризованный Nemotron (`completed`, `voiceCount >= 1`); (f) возвращает `ov_turns` с `speaker = 0` (`completed`, `voiceCount = 1`)
+
+#### Scenario: Cancellation and single-source failure preserve the other source and gate
+
+- **GIVEN** запись с непустыми дорожками `host` и `remote` (каждая не менее `10` активных кадров) обрабатывается новым движком диаризации
+- **WHEN** на одном из источников возникает допустимый сбой Nemotron или WeSpeaker либо пользователь отменяет задачу в фазе Nemotron, WeSpeaker (включая расчёт RMS) или кластеризации
+- **THEN** при локальном сбое первого источника второй получает чистое состояние и собственные интервалы, а сбойный допускает все окна с предупреждением
+- **AND** при отмене обработка завершается штатно через `CancellationError` без публикации неполного результата
+
+#### Scenario: Shipped worker and bundle omit obsolete vendored eDIAR and E-means artifacts
+
+- **WHEN** выполнена штатная и инкрементальная (поверх старого `.build/`) упаковка `./scripts/build-app.sh` и проверены исходники `Sources/`, `Tests/`, `Package.swift`, `Vendor/vendor-manifest.json`, `scripts/check-bundle.sh` и содержимое `.app`
+- **THEN** отсутствуют исходники и dead-code символы `KyuDan1/eDIAR` / `EMeans.swift` / `EDIARFeatureExtractor`, устаревшие dense-frame тесты, ресурс `ediar-mel80.f32`, старый ресурсный `.bundle` и каталог `Vendor/LICENSES/ediar/`, при сохранённом `WeSpeakerNetwork.frameFeatures(_:)` и переводе `verifyLocalLoad` на `WeSpeakerNetwork.load(weights:)`
+- **AND** негативные проверки в `scripts/check-bundle.sh` подтверждают их отсутствие в `.app`, а `ModelVendorGraphTests` проходит после пересчёта `sha256`/`size` для всех изменённых файлов в `Vendor/vendor-manifest.json`

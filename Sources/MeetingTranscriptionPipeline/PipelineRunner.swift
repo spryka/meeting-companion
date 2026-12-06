@@ -158,7 +158,7 @@ public final class PipelineRunner: @unchecked Sendable {
             _ = try Nemotron3Diarizer.fromMLXDirectory(modelPath(ModelAssets.nemotronSpec.name))
         }
         if pipeline.diarizationModel == .ediar {
-            try verify("WeSpeaker") { _ = try makeEDIARFeatureExtractor() }
+            try verify("WeSpeaker") { _ = try WeSpeakerNetwork.load(weights: voiceWeightsURL) }
         }
         if pipeline.usesParakeet {
             try verify("Parakeet") { _ = try loadParakeet() }
@@ -572,6 +572,8 @@ public final class PipelineRunner: @unchecked Sendable {
                         message: "Достигнут предел \(limit) голосов для дорожки \(channel.id.rawValue)"))
                 }
             }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             try checkCancel()
             channel.diarizationStatus = .failed
@@ -599,8 +601,8 @@ public final class PipelineRunner: @unchecked Sendable {
                                           warning: reasons.isEmpty ? nil : reasons.joined(separator: "\n"), state: state))
     }
 
-    private func makeEDIARFeatureExtractor() throws -> EDIARFeatureExtractor {
-        try EDIARFeatureExtractor(weights: modelPath(ModelAssets.voiceSpec.name).appendingPathComponent("model.safetensors"))
+    private var voiceWeightsURL: URL {
+        modelPath(ModelAssets.voiceSpec.name).appendingPathComponent("model.safetensors")
     }
 
     typealias EDIARPosteriors = (values: [Float], partialFramePeak: Float)
@@ -615,10 +617,7 @@ public final class PipelineRunner: @unchecked Sendable {
             MLX.Stream.gpu.synchronize()
             Memory.clearCache()
         }
-        defer {
-            releaseBuffers()
-            Memory.cacheLimit = priorCacheLimit
-        }
+        defer { Memory.cacheLimit = priorCacheLimit }
         try runEDIARSources(&channels, checkCancel: checkCancel, onProgress: onProgress, betweenModels: releaseBuffers) {
             let model = try Nemotron3Diarizer.fromMLXDirectory(modelPath(ModelAssets.nemotronSpec.name))
             return { channel in
@@ -626,8 +625,13 @@ public final class PipelineRunner: @unchecked Sendable {
                 return try model.corePosteriors80ms(audio: samples, sampleRate: 16_000, checkCancel: checkCancel)
             }
         } makeEmbeddings: {
-            let model = try makeEDIARFeatureExtractor()
-            return { try model.extract(from: $0, checkCancel: checkCancel) }
+            let model = try WeSpeakerNetwork.load(weights: voiceWeightsURL)
+            let frontend = MelFeatureExtractor(maskDigitalSilence: true)
+            return { _, samples in
+                let mel = frontend.extract(samples)
+                guard mel.dim(0) > 0 else { return [Float](repeating: 0, count: 256) }
+                return model(mel.reshaped(1, mel.dim(0), 80, 1))[0].asArray(Float.self)
+            }
         }
     }
 
@@ -636,52 +640,53 @@ public final class PipelineRunner: @unchecked Sendable {
         onProgress: (@Sendable (PipelineProgressEvent) -> Void)?,
         betweenModels: () -> Void,
         makePosteriors: () throws -> (ChannelAudio) throws -> EDIARPosteriors,
-        makeEmbeddings: () throws -> (URL) throws -> [Float]
+        makeEmbeddings: () throws -> (ChannelAudio, [Float]) throws -> [Float]
     ) throws {
         func load<T>(_ name: String, _ model: () throws -> T) throws -> T {
             try checkCancel()
             do { return try model() }
+            catch is CancellationError { throw CancellationError() }
             catch {
                 try checkCancel()
-                throw PipelineError("eDIAR · \(name): \(error.localizedDescription)")
+                throw PipelineError("Nemotron + WeSpeaker · \(name): \(error.localizedDescription)")
             }
         }
         // These models run serially. Emit the active source in both passes, with
         // terminal source events only after clustering and the gate are ready.
         if let first = channels.first { startDiarization(first, onProgress: onProgress) }
-        let posteriors = try autoreleasepool {
-            let infer = try load("Nemotron", makePosteriors)
-            return try channels.enumerated().map { index, channel -> Result<EDIARPosteriors, Error> in
-                try checkCancel()
-                if index > 0 { startDiarization(channel, onProgress: onProgress) }
-                let result = Result { try autoreleasepool { try infer(channel) } }
-                try checkCancel()
-                return result
+        func collectPosteriors() throws -> [Result<EDIARPosteriors, Error>] {
+            defer { betweenModels() }
+            return try autoreleasepool {
+                let infer = try load("Nemotron", makePosteriors)
+                return try channels.enumerated().map { index, channel in
+                    try checkCancel()
+                    if index > 0 { startDiarization(channel, onProgress: onProgress) }
+                    let result = Result { try autoreleasepool { try infer(channel) } }
+                    if case .failure(is CancellationError) = result { throw CancellationError() }
+                    try checkCancel()
+                    return result
+                }
             }
         }
-        betweenModels()
+        let posteriors = try collectPosteriors()
 
+        defer { betweenModels() }
         try autoreleasepool {
             let infer = try load("WeSpeaker", makeEmbeddings)
             for index in channels.indices {
                 try checkCancel()
                 var channel = channels[index]
                 startDiarization(channel, onProgress: onProgress)
-                let url = channel.recognitionURL
-                let duration = channel.duration
+                let input = channel
                 try applyDiarization(to: &channel, checkCancel: checkCancel) {
                     let probabilities = try posteriors[index].get()
-                    let embeddings = try infer(url)
-                    let intervals = try EDIARClustering.fit(
-                        embeddings: embeddings, probabilities: probabilities.values,
-                        partialFramePeak: probabilities.partialFramePeak, checkCancel: checkCancel
-                    )
-                    let clipped = intervals.compactMap { interval -> DiarizationInterval? in
-                        let end = min(interval.end, duration)
-                        guard interval.start < end else { return nil }
-                        return DiarizationInterval(start: interval.start, end: end, speaker: interval.speaker)
+                    let intervals = try TurnClustering.fit(
+                        probabilities: probabilities.values, partialFramePeak: probabilities.partialFramePeak,
+                        duration: input.duration, url: input.recognitionURL, checkCancel: checkCancel
+                    ) { samples in
+                        try autoreleasepool { try infer(input, samples) }
                     }
-                    return (clipped, Set(clipped.map(\.speaker)).count)
+                    return (intervals, Set(intervals.map(\.speaker)).count)
                 }
                 finishDiarization(&channel, onProgress: onProgress)
                 channels[index] = channel

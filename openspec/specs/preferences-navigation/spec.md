@@ -94,7 +94,7 @@
 
 ### Requirement: P04 Transcription settings continuity
 
-Транскрибация SHALL сохранять improveTerms, описание Parakeet около 740 МБ и риска замен, baseline GigaAM и native ready/checking/preparing/failed. Проверка готовности и скачивание моделей в настройках SHALL находиться только здесь. Дискретный прогресс, подробности, file/count и success/failure summary SHALL сохраняться при queue snapshots и быть видны вне Details по model-check-progress. Python/uv/старое Python-окружение SHALL отсутствовать.
+Раздел «Транскрибация» SHALL показывать один селектор «Пайплайн распознавания» с вариантами «GigaAM v3», «GigaAM v3 + Parakeet», «GigaAM Multilingual-v2 ru-en» и «GigaAM Multilingual-v2 ru-en + WeSpeaker» (прежний ID `gigaam-multilingual-v2-ru-en-ediar`). Выбор SHALL сохраняться между запусками; состояние и подготовка SHALL относиться к текущему выбору и выполняться нативным worker.
 
 #### Scenario: P04.1 Prepare and fail
 
@@ -107,6 +107,33 @@
 - **GIVEN** запущена локальная проверка готовых native моделей
 - **WHEN** приходят file/count progress, затем terminal result и новый queue snapshot
 - **THEN** latest progress и success/failure summary видны вне Details и не заменены generic starting; checksum validation остаётся локальной, подробный журнал доступен
+
+#### Scenario: P04.3 Migrate the selection
+
+- **GIVEN** новая настройка ещё отсутствует
+- **WHEN** приложение читает прежнюю настройку Parakeet
+- **THEN** включённая галочка даёт GigaAM v3 + Parakeet, выключённая или отсутствующая — GigaAM v3
+- **AND** сохранённый корректный выбор имеет приоритет при следующем запуске
+
+#### Scenario: P04.4 Choose a different pipeline during work
+
+- **GIVEN** идёт запись или уже запущено распознавание
+- **WHEN** пользователь выбирает другой пайплайн
+- **THEN** новый выбор сохранён для будущих запусков, текущая работа продолжается по зафиксированным настройкам
+- **AND** скачивание требует отдельной команды; проверка и скачивание соблюдают ограничения операций с моделями
+
+#### Scenario: Explain the optional Parakeet cascade
+
+- **WHEN** пользователь выбирает GigaAM v3 + Parakeet
+- **THEN** доступно пояснение о размере загрузки Parakeet (около 740 МБ), риске неверных замен и сохранении исходного GigaAM
+- **AND** проверка и подготовка используют штатный нативный маршрут
+
+#### Scenario: Opt in to eDIAR
+
+- **GIVEN** сохранён другой активный пресет
+- **WHEN** приложение обновляется с поддержкой расширенной диаризации
+- **THEN** сохранённый выбор продолжает действовать, а «GigaAM Multilingual-v2 ru-en + WeSpeaker» (`gigaam-multilingual-v2-ru-en-ediar`) доступен для явного выбора
+- **AND** после выбора перезапуск восстанавливает этот пресет, форма записи показывает его название и готовность
 
 ### Requirement: P05 Safe owned cache reset
 
@@ -173,13 +200,13 @@
 
 ### Requirement: P08 Operation specific locks
 
-Настройки SHALL сохранять индивидуальные блокировки recording, busy, diagnosticRunning, transcriptionJobs и canResetCache. UI SHALL не разрешать опасные изменения и не блокировать тему и чтение данных общей демоблокировкой.
+Настройки SHALL сохранять индивидуальные блокировки recording, busy, diagnosticRunning, transcriptionJobs и canResetCache. UI SHALL не разрешать опасные изменения и не блокировать тему и чтение данных общей демоблокировкой. Селектор пайплайна SHALL быть доступен при capture, активном задании и ожидании в очереди. Явная проверка, скачивание и сброс SHALL соблюдать текущие ограничения; селектор SHALL быть заблокирован на время этих явных операций.
 
 #### Scenario: P08.1 Busy settings
 
 - **GIVEN** идёт capture или обработка
 - **WHEN** открываются настройки
-- **THEN** каждое действие доступно по существующей политике, backend и микрофон не меняются во время capture, ограничения объяснимы
+- **THEN** доступность селектора и операций с моделями проверяется отдельно, backend и микрофон не меняются во время capture, ограничения объяснимы
 
 #### Scenario: P08.2 Leave recording level check
 

@@ -2162,8 +2162,8 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
     }
 
     @Test(arguments: [
-        "eDIAR: incompatible WeSpeaker model",
-        "GigaAM Multilingual-v2 ru-en + eDIAR: missing required model files in /synthetic/models: voice/model.safetensors (unsafe model file)"
+        "Nemotron + WeSpeaker: incompatible WeSpeaker model",
+        "GigaAM Multilingual-v2 ru-en + WeSpeaker: missing required model files in /synthetic/models: voice/model.safetensors (unsafe model file)"
     ])
     func ediarReadinessShowsFailureOutsideDetails(reason: String) async throws {
         let root = try fixtureRoot()

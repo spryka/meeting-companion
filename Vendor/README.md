@@ -49,8 +49,3 @@ Embedded Cmlx subcomponents in `mlx-swift` (0.32.3 @ `19601207e9a0de51e03ee6ec0c
 - `fmt`: MIT with exception (`Vendor/LICENSES/mlx-swift/fmt-LICENSE`)
 - `mlx-c`: MIT (`Vendor/LICENSES/mlx-swift/mlx-c-LICENSE`)
 - `mlx` (mlx-core): MIT (`Vendor/LICENSES/mlx-swift/mlx-LICENSE`)
-
-## eDIAR offline clustering and frontend
-
-- `Sources/MeetingTranscriptionPipeline/EDIAR` adapts [eDIAR](https://github.com/KyuDan1/eDIAR/tree/dd98ae3e156b283af44b8d4b575f3b5c354b3f01), Apache-2.0, and the spherical E-means recipe from [Faiss](https://github.com/facebookresearch/faiss/tree/7767c6396381c6586aba873fda72eec8d6819b7b/contrib/e_means), MIT. See `LICENSES/ediar/`. Only Swift inference and clustering ship.
-- Generate `ediar-mel80.f32` once with Librosa 1.0.1 using `librosa.filters.mel(sr=16000, n_fft=512, n_mels=80, fmin=20.0, fmax=8000.0, htk=True, norm="slaney", dtype=np.float32).astype("<f4").tofile("ediar-mel80.f32")`. Store in row-major order and verify the pinned SHA-256. This table contains filter coefficients only.

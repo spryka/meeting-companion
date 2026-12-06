@@ -24,7 +24,10 @@ final class ModelAssetsTests: XCTestCase {
         XCTAssertEqual(ModelAssets.requiredModels(for: pipeline), [
             ModelAssets.multilingualSpec, ModelAssets.nemotronSpec, ModelAssets.voiceSpec
         ])
+        XCTAssertEqual(pipeline.title, "GigaAM Multilingual-v2 ru-en + WeSpeaker")
         XCTAssertEqual(pipeline.diarizationModel.rawValue, "ediar")
+        XCTAssertEqual(pipeline.diarizationModel.title, "Nemotron + WeSpeaker")
+        XCTAssertEqual(pipeline.modelTitles, ["Nemotron", "WeSpeaker", "GigaAM Multilingual-v2 ru-en"])
         XCTAssertNil(pipeline.diarizationModel.speakerLimit)
         XCTAssertFalse(pipeline.usesParakeet)
     }
