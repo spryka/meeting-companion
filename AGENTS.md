@@ -7,9 +7,9 @@ Keep changes small; use existing platform APIs.
 
 ## Repository writing
 
-- Write repository text in Bulat's voice. When describing his decisions,
-  changes, or checks, use the first person. Use direct instructions for readers
-  and describe application behavior plainly.
+- Write repository text as if I wrote it. Use the first person for my decisions,
+  changes, and checks. Use direct instructions for readers and describe
+  application behavior plainly.
 - Write public documentation for a reader new to the project. Keep the details
   they need to install, configure, use, or troubleshoot the app. Keep contributor
   instructions focused on building, testing, and maintaining it. Omit internal
