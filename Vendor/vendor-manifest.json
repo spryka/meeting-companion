@@ -1,43 +1,11 @@
 {
   "version": "1.0",
-  "total_files": 773,
+  "total_files": 766,
   "files": [
     {
-      "path": "Sources/MeetingTranscriptionPipeline/EDIAR/Clustering.swift",
-      "sha256": "4ea650399a9cba6f6224f63016be4f375209192f824b1d63edb286cd18de11cd",
-      "size": 11144,
-      "status": "adapted_offline",
-      "upstream_repo": "https://github.com/KyuDan1/eDIAR",
-      "upstream_revision": "dd98ae3e156b283af44b8d4b575f3b5c354b3f01"
-    },
-    {
-      "path": "Sources/MeetingTranscriptionPipeline/EDIAR/EMeans.swift",
-      "sha256": "0a30cc8db005a1d457f85b45f78995e6fc5abda700da9f25d6e71bf43c721fc8",
-      "size": 6418,
-      "status": "adapted_offline",
-      "upstream_repo": "https://github.com/facebookresearch/faiss",
-      "upstream_revision": "7767c6396381c6586aba873fda72eec8d6819b7b"
-    },
-    {
-      "path": "Sources/MeetingTranscriptionPipeline/EDIAR/FeatureExtractor.swift",
-      "sha256": "3c13857b363c48455da5a4e6104786c3b80a01e5cef2c3b9f3a3c279e11cc9eb",
-      "size": 7022,
-      "status": "adapted_offline",
-      "upstream_repo": "https://github.com/KyuDan1/eDIAR",
-      "upstream_revision": "dd98ae3e156b283af44b8d4b575f3b5c354b3f01"
-    },
-    {
-      "path": "Sources/MeetingTranscriptionPipeline/EDIAR/Resources/ediar-mel80.f32",
-      "sha256": "1e154e48a10f7bce004246e7289ef8a251bedefb4b18d1656c0208cf088832b3",
-      "size": 82240,
-      "status": "generated",
-      "upstream_repo": "https://github.com/KyuDan1/eDIAR",
-      "upstream_revision": "dd98ae3e156b283af44b8d4b575f3b5c354b3f01"
-    },
-    {
       "path": "Sources/MeetingTranscriptionPipeline/Voice/MelFeatureExtractor.swift",
-      "sha256": "3cf96ba5fe2c5f4695c097439013e7b13c344d1fdc162220ce22d9258d02f792",
-      "size": 8855,
+      "sha256": "5804a6dd460102433f7a77dc413b7e43a9302ba925718b46940999d35516ab31",
+      "size": 11697,
       "upstream_repo": "https://github.com/soniqo/speech-swift",
       "upstream_revision": "b1287a6c963a38b0d4133c656725b2de7ea6bebf",
       "status": "patched"
@@ -329,24 +297,6 @@
       "status": "license_text"
     },
     {
-      "path": "Vendor/LICENSES/ediar/LICENSE",
-      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-      "size": 11357,
-      "status": "license"
-    },
-    {
-      "path": "Vendor/LICENSES/ediar/NOTICE",
-      "sha256": "c4d8159845275f965b6ac184cea702a6bc07cb7290525856f142c0474756f076",
-      "size": 736,
-      "status": "license"
-    },
-    {
-      "path": "Vendor/LICENSES/ediar/faiss-LICENSE",
-      "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
-      "size": 1086,
-      "status": "license"
-    },
-    {
       "path": "Vendor/LICENSES/gigaam-multilingual/Giga-LICENSE",
       "sha256": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925",
       "size": 1061,
@@ -572,14 +522,14 @@
     },
     {
       "path": "Vendor/README.md",
-      "sha256": "09233a6452bb1e0bf094d60ffd20c875ae609686e09a4cf0fec1cdae1a604e1c",
-      "size": 5303,
+      "sha256": "246f631f03ffaff358c6c16b8d4185c1b1cb3e46f047aef2db9431f25572f051",
+      "size": 4560,
       "status": "vendor_metadata"
     },
     {
       "path": "Vendor/dependency-licenses.json",
-      "sha256": "6a8ee2ef2abdb33c4faed645456b8d852ab7dc66add33f730f8477f6d8bf1761",
-      "size": 8029,
+      "sha256": "ebb169adb6a4fa6b1e468ffeff07b9a3058b0fcb47f42cb69d937b8bd9c48b1f",
+      "size": 7415,
       "status": "vendor_metadata"
     },
     {

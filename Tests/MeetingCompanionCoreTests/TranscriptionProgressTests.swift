@@ -12,7 +12,7 @@ struct TranscriptionProgressTests {
 
     @Test func ediarReportsSourceWithoutASyntheticFraction() {
         let progress = TranscriptionProgress(stage: .diarization, channel: "remote", completed: 0, total: 0, state: .started)
-        #expect(progress.text(diarizationModel: .ediar) == "Разделение голосов eDIAR · системный звук…")
+        #expect(progress.text(diarizationModel: .ediar) == "Разделение голосов Nemotron + WeSpeaker · системный звук…")
         #expect(progress.stageFraction == nil)
     }
 

@@ -21,7 +21,10 @@ class MelFeatureExtractor {
     private var window: [Float]
     private var melFilterbank: [Float]  // [nMels, nBins]
 
-    init() {
+    private let maskDigitalSilence: Bool
+
+    init(maskDigitalSilence: Bool = false) {
+        self.maskDigitalSilence = maskDigitalSilence
         // Hamming window: matches pyannote/wespeaker inference pipeline
         // (pyannote uses window_type='hamming', NOT Kaldi default 'povey')
         window = [Float](repeating: 0, count: 400)
@@ -35,7 +38,14 @@ class MelFeatureExtractor {
         fftSetup = setup
 
         melFilterbank = []
-        setupMelFilterbank()
+        if maskDigitalSilence {
+            window = (0..<nFFT).map {
+                Float(0.54 - 0.46 * cos(2 * Double.pi * Double($0) / Double(nFFT - 1)))
+            }
+            setupSilenceSafeFilterbank()
+        } else {
+            setupMelFilterbank()
+        }
     }
 
     deinit {
@@ -110,6 +120,44 @@ class MelFeatureExtractor {
         self.melFilterbank = transposed
     }
 
+    private func setupSilenceSafeFilterbank() {
+        let nBins = paddedFFT / 2 + 1
+        let minMel = 2595 * log10(1 + 20.0 / 700)
+        let maxMel = 2595 * log10(1 + Double(sampleRate) / 1400)
+        let points = (0..<(nMels + 2)).map { i in
+            700 * (pow(10, (minMel + Double(i) * (maxMel - minMel) / Double(nMels + 1)) / 2595) - 1)
+        }
+        melFilterbank = (0..<nMels).flatMap { mel in
+            let low = points[mel], center = points[mel + 1], high = points[mel + 2]
+            return (0..<nBins).map { bin in
+                let hz = Double(bin * sampleRate) / Double(paddedFFT)
+                let slope = min((hz - low) / (center - low), (high - hz) / (high - center))
+                return Float(max(0, slope) * (2 / (high - low)))
+            }
+        }
+    }
+
+    private func normalizeActiveFrames(_ mel: inout [Float], active: [Int], frameCount: Int) {
+        let meanFrames = active.isEmpty ? Array(0..<frameCount) : active
+        let inactive = active.isEmpty ? [] : Array(Set(0..<frameCount).subtracting(active))
+        let rank = 0.05 * Double(meanFrames.count - 1)
+        let low = Int(rank)
+        let high = min(low + 1, meanFrames.count - 1)
+        for bin in 0..<nMels {
+            let mean = Float(meanFrames.reduce(0.0) { $0 + Double(mel[$1 * nMels + bin]) } / Double(meanFrames.count))
+            for frame in 0..<frameCount {
+                mel[frame * nMels + bin] -= mean
+            }
+            if !inactive.isEmpty {
+                let sorted = active.map { mel[$0 * nMels + bin] }.sorted()
+                let floor = Double(sorted[low]) + (Double(sorted[high]) - Double(sorted[low])) * (rank - Double(low))
+                for frame in inactive {
+                    mel[frame * nMels + bin] = Float(floor)
+                }
+            }
+        }
+    }
+
     /// Extract raw 80-dim log-mel features as a flat Float array.
     ///
     /// This avoids creating an MLXArray, useful for CoreML paths that need
@@ -118,6 +166,9 @@ class MelFeatureExtractor {
     /// - Parameter audio: PCM Float32 samples at 16kHz
     /// - Returns: `(melSpec, nFrames)` where melSpec is a flat `[nFrames * 80]` array
     func extractRaw(_ audio: [Float]) -> (melSpec: [Float], nFrames: Int) {
+        if maskDigitalSilence && (audio.count < nFFT || !audio.contains(where: { $0 != 0 })) {
+            return ([], 0)
+        }
         let nBins = paddedFFT / 2 + 1
         let halfPadded = paddedFFT / 2
 
@@ -152,12 +203,16 @@ class MelFeatureExtractor {
         var splitImag = [Float](repeating: 0, count: halfPadded)
         var paddedFrame = [Float](repeating: 0, count: paddedFFT)
         var magnitude = [Float](repeating: 0, count: nFrames * nBins)
+        var active: [Int] = []
 
         for frame in 0..<nFrames {
             let start = frame * hopLength
 
             paddedAudio.withUnsafeBufferPointer { buf in
                 vDSP_vmul(buf.baseAddress! + start, 1, window, 1, &paddedFrame, 1, vDSP_Length(nFFT))
+            }
+            if maskDigitalSilence && paddedFrame.prefix(nFFT).contains(where: { abs($0) > 1e-5 }) {
+                active.append(frame)
             }
             for i in nFFT..<paddedFFT {
                 paddedFrame[i] = 0
@@ -193,6 +248,11 @@ class MelFeatureExtractor {
         vDSP_mmul(magnitude, 1, filterbankT, 1, &melSpec, 1,
                   vDSP_Length(nFrames), vDSP_Length(nMels), vDSP_Length(nBins))
 
+        if maskDigitalSilence {
+            // vDSP_fft_zrip reports twice the amplitude of the reference rFFT.
+            vDSP_vsmul(melSpec, 1, [0.25], &melSpec, 1, vDSP_Length(melSpec.count))
+        }
+
         // Simple log-mel: log(max(x, 1e-10))
         let count = melSpec.count
         var countN = Int32(count)
@@ -204,7 +264,9 @@ class MelFeatureExtractor {
         // CMN (Cepstral Mean Normalization): subtract per-bin temporal mean.
         // Matches WeSpeaker Python: feat = feat - torch.mean(feat, dim=0)
         // Removes channel-specific spectral shape, critical for speaker discrimination.
-        if nFrames > 0 {
+        if maskDigitalSilence {
+            normalizeActiveFrames(&melSpec, active: active, frameCount: nFrames)
+        } else if nFrames > 0 {
             // Compute per-bin mean
             var binMeans = [Float](repeating: 0, count: nMels)
             for frame in 0..<nFrames {

@@ -36,11 +36,9 @@ cp "$BIN_DIR/MeetingCompanionApp" "$APP/Contents/MacOS/MeetingCompanion"
 cp "$BIN_DIR/MeetingTranscriptionWorker" "$APP/Contents/MacOS/MeetingTranscriptionWorker"
 chmod +x "$APP/Contents/MacOS/MeetingCompanion" "$APP/Contents/MacOS/MeetingTranscriptionWorker"
 
-# Copy Metal and resource bundles
-for bundle in "$BIN_DIR"/*.bundle; do
-  if [ -d "$bundle" ]; then
-    cp -R "$bundle" "$APP/Contents/Resources/"
-  fi
+# Copy only resource bundles from the current product graph.
+for bundle in mlx-swift_Cmlx.bundle swift-crypto_Crypto.bundle swift-transformers_Hub.bundle; do
+  cp -R "$BIN_DIR/$bundle" "$APP/Contents/Resources/"
 done
 
 # Copy Sparkle framework

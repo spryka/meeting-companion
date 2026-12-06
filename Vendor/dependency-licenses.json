@@ -162,24 +162,6 @@
   ],
   "embedded_licenses": [
     {
-      "component": "eDIAR",
-      "parent_package": "MeetingTranscriptionPipeline",
-      "relative_origin_path": "emeans_diar/clustering.py",
-      "license": "Apache-2.0",
-      "spdx": "Apache-2.0",
-      "license_path": "Vendor/LICENSES/ediar/LICENSE",
-      "notice_path": "Vendor/LICENSES/ediar/NOTICE"
-    },
-    {
-      "component": "Faiss E-means",
-      "parent_package": "eDIAR",
-      "relative_origin_path": "contrib/e_means",
-      "license": "MIT",
-      "spdx": "MIT",
-      "copyright": "Facebook, Inc. and its affiliates",
-      "license_path": "Vendor/LICENSES/ediar/faiss-LICENSE"
-    },
-    {
       "component": "metal-cpp",
       "parent_package": "mlx-swift",
       "relative_origin_path": "Source/Cmlx/metal-cpp/LICENSE.txt",

@@ -5,6 +5,16 @@ and AppKit; local recognition runs in an isolated Swift/MLX worker. Recording
 and transcription are complete app features, with no external agent or skill dependency.
 Keep changes small; use existing platform APIs.
 
+## Repository writing
+
+- Write repository text in Bulat's voice. When describing his decisions,
+  changes, or checks, use the first person. Use direct instructions for readers
+  and describe application behavior plainly.
+- Write public documentation for a reader new to the project. Keep the details
+  they need to install, configure, use, or troubleshoot the app. Keep contributor
+  instructions focused on building, testing, and maintaining it. Omit internal
+  conversations, meeting names, machine paths, and routine process notes.
+
 ## Technology stack
 
 - Implement application logic and tests in Swift. Use the existing shell scripts
@@ -69,8 +79,8 @@ artifact layout, failure behavior and evaluation method.
   there, intermediate files and source audio go in `raw/`. Full functionality requires
   canonical folder basename == recording stem (standard since 1.4.0). Legacy flat
   placement is list + contained saved TXT read-only; never process or write it.
-- Nemotron speech intervals gate whole existing ASR windows; keep absolute timestamps and original audio.
-  Gate windows by existing Nemotron intervals; unavailable/empty diarization admits all windows.
+- Speech intervals from the selected diarizer gate whole existing ASR windows on each source.
+  Keep absolute timestamps and original audio. Unavailable or empty diarization admits all windows.
   Preserve baseline GigaAM text with Parakeet enabled.
 - Keep processing UI event-driven and discrete; no continuous animation for transcription.
 - On transcription failure keep audio and logs, and allow retry.

@@ -7,7 +7,7 @@ public enum DiarizationModel: String, Codable, Sendable {
         switch self {
         case .nemotron: "Nemotron"
         case .community1: "Pyannote Community-1"
-        case .ediar: "eDIAR"
+        case .ediar: "Nemotron + WeSpeaker"
         }
     }
 
@@ -25,7 +25,7 @@ public enum RecognitionPipeline: String, CaseIterable, Sendable {
         case .gigaamV3: "GigaAM v3"
         case .gigaamV3Parakeet: "GigaAM v3 + Parakeet"
         case .multilingualV2RuEn: "GigaAM Multilingual-v2 ru-en"
-        case .multilingualV2RuEnEDIAR: Self.multilingualV2RuEn.title + " + eDIAR"
+        case .multilingualV2RuEnEDIAR: Self.multilingualV2RuEn.title + " + WeSpeaker"
         }
     }
 
@@ -49,7 +49,7 @@ public enum RecognitionPipeline: String, CaseIterable, Sendable {
 
     public var modelTitles: [String] {
         switch self {
-        case .multilingualV2RuEnEDIAR: [diarizationModel.title, "Nemotron", "WeSpeaker", recognitionModel]
+        case .multilingualV2RuEnEDIAR: ["Nemotron", "WeSpeaker", recognitionModel]
         case .gigaamV3Parakeet: [diarizationModel.title, recognitionModel, "Parakeet"]
         default: [diarizationModel.title, recognitionModel]
         }

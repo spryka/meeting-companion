@@ -8,7 +8,6 @@
   как `Contents/Resources/Sparkle-LICENSE`.
 - [MLX Swift](https://github.com/ml-explore/mlx-swift), MIT — вычисления на Apple GPU.
 - [GigaAMKit](https://github.com/kruatech/gigaam-v3-mlx), MIT — распознавание речи.
-- [eDIAR](https://github.com/KyuDan1/eDIAR/tree/dd98ae3e156b283af44b8d4b575f3b5c354b3f01), Apache-2.0, включая адаптацию сферического [Faiss E-means](https://github.com/facebookresearch/faiss/tree/7767c6396381c6586aba873fda72eec8d6819b7b/contrib/e_means), MIT. Лицензии и уведомления входят в `Vendor/LICENSES/ediar/`.
 - [Speech Swift](https://github.com/soniqo/speech-swift), Apache-2.0 — Nemotron и WeSpeaker.
 - [MLX Audio Swift](https://github.com/Blaizzy/mlx-audio-swift), MIT — Parakeet; вложенные компоненты имеют отдельные лицензии и уведомления.
 - Часть DSP перенесена из [mlx-audio](https://github.com/Blaizzy/mlx-audio)

@@ -6,105 +6,6 @@ import Testing
 @testable import MeetingTranscriptionPipeline
 
 @Suite struct EDIARTests {
-    private func features() -> (e: [Float], p: [Float]) {
-        var e = [Float](repeating: 0, count: 620 * 256)
-        var p = [Float](repeating: 0, count: 620 * 8)
-        for voice in 0..<9 {
-            let start = voice * 64 + 5
-            for frame in start..<(start + 50) {
-                e[frame * 256 + voice] = 1
-                p[frame * 8 + max(0, voice - 1)] = 0.9
-            }
-        }
-        for frame in 41..<46 { p[frame * 8 + 2] = 0.9 }
-        return (e, p)
-    }
-
-    @Test func saturatedSlotsSplitIntoNineVoicesAndRetainOverlap() throws {
-        let (e, p) = features()
-        let segments = try EDIARClustering.fit(embeddings: e, probabilities: p, checkCancel: {})
-        #expect(Set(segments.map(\.speaker)).count == 9)
-        for time in [1.0, 6.0] {
-            #expect(segments.count { $0.start <= time && $0.end > time } == 1)
-        }
-        let first = segments.first { $0.start <= 1 && $0.end > 1 }
-        let second = segments.first { $0.start <= 6 && $0.end > 6 }
-        #expect(first?.speaker != second?.speaker)
-        #expect(segments.count { $0.start <= 3.4 && $0.end > 3.4 } == 2)
-    }
-
-    @Test(arguments: [(minor: 30, similarity: 0.0), (minor: 100, similarity: 0.57)])
-    func keepsSmallOrSimilarSubgroupInSaturatedSlot(_ sample: (minor: Int, similarity: Double)) throws {
-        // Slot zero contains 300 frames. Each other slot contains one distinct voice.
-        let frameCount = 300 + 7 * 40
-        var vectors = [Float](repeating: 0, count: frameCount * 256)
-        var probabilities = [Float](repeating: 0, count: frameCount * 8)
-        for frame in 0..<frameCount {
-            let slot = frame < 300 ? 0 : 1 + (frame - 300) / 40
-            probabilities[frame * 8 + slot] = 0.9
-            vectors[frame * 256 + slot] = 1
-            if (300 - sample.minor..<300).contains(frame) {
-                vectors[frame * 256] = Float(sample.similarity)
-                vectors[frame * 256 + 8] = Float(sqrt(1 - sample.similarity * sample.similarity))
-            }
-        }
-        let intervals = try EDIARClustering.fit(embeddings: vectors, probabilities: probabilities, checkCancel: {})
-        #expect(Set(intervals.map(\.speaker)).count == 8)
-    }
-
-    @Test func silentAndShortSpeechHaveDifferentOutcomes() throws {
-        let silence = [Float](repeating: 0, count: 8)
-        let speech: [Float] = [0.9, 0, 0, 0, 0, 0, 0, 0]
-        let vector = [Float(1)] + [Float](repeating: 0, count: 255)
-        #expect(try EDIARClustering.fit(embeddings: [], probabilities: silence, checkCancel: {}).isEmpty)
-        #expect(throws: PipelineError.self) {
-            try EDIARClustering.fit(embeddings: [], probabilities: speech, checkCancel: {})
-        }
-        #expect(try EDIARClustering.fit(embeddings: vector, probabilities: speech, checkCancel: {}) ==
-            [DiarizationInterval(start: 0, end: 0.08, speaker: 0)])
-    }
-
-    @Test func weakUncorrelatedRescueFramesDoNotMarkSilenceAsFailure() throws {
-        var vectors = [Float](repeating: 0, count: 4 * 256)
-        var probabilities = [Float](repeating: 0, count: 4 * 8)
-        for i in 0..<4 {
-            vectors[i * 256 + i] = 1
-            probabilities[i * 8] = 0.45
-        }
-        #expect(try EDIARClustering.fit(embeddings: vectors, probabilities: probabilities,
-                                      partialFramePeak: 0.45, checkCancel: {}).isEmpty)
-        #expect(throws: PipelineError.self) {
-            try EDIARClustering.fit(embeddings: [], probabilities: [], partialFramePeak: .nan, checkCancel: {})
-        }
-    }
-
-    @Test func activePartialFrameWithoutEmbeddingsFailsLocally() {
-        #expect(throws: PipelineError.self) {
-            try EDIARClustering.fit(embeddings: [], probabilities: [], partialFramePeak: 0.9, checkCancel: {})
-        }
-    }
-
-    @Test func joinsOnlyOneFrameGapsAtAnyTimeOffset() {
-        for offset in [0, 4, 137] {
-            let leading = Array(repeating: [Int](), count: offset)
-            #expect(EDIARClustering.intervals(from: leading + [[0], [], [0]]).count == 1)
-            #expect(EDIARClustering.intervals(from: leading + [[0], [], [], [0]]).count == 2)
-            #expect(EDIARClustering.intervals(from: leading + [[0], [], [], [], [0]]).count == 2)
-        }
-    }
-
-    @Test func cancellationPropagatesThroughSaturatedTraining() {
-        let (e, p) = features()
-        var checks = 0
-        #expect(throws: CancellationError.self) {
-            try EDIARClustering.fit(embeddings: e, probabilities: p) {
-                checks += 1
-                if checks == 5 { throw CancellationError() }
-            }
-        }
-        #expect(checks == 5)
-    }
-
     private func channel(_ id: TranscriptDocument.SourceID) -> PipelineRunner.ChannelAudio {
         let path = "raw/meeting.\(id.rawValue)_record.wav"
         let url = URL(fileURLWithPath: "/unused/" + path)
@@ -112,10 +13,21 @@ import Testing
                      sha256: "synthetic", frameCount: 50 * 16_000, duration: 50)
     }
 
+    private func channel(_ id: TranscriptDocument.SourceID, root: URL) throws -> PipelineRunner.ChannelAudio {
+        let path = "raw/meeting.\(id.rawValue)_record.wav"
+        let url = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try TurnSegmentationTests.writePCM(url, count: 50 * 16_000) { _ in 0.125 }
+        return .init(id: id, originalURL: url, recognitionURL: url, originalRelPath: path, recognitionRelPath: path,
+                     sha256: "synthetic", frameCount: 50 * 16_000, duration: 50)
+    }
+
     @Test(arguments: [false, true])
     func sourceFailureLeavesOtherSourcesAndGateIntact(failsInNemotron: Bool) throws {
         let runner = PipelineRunner(modelRoot: URL(fileURLWithPath: "/unused"), pipeline: .multilingualV2RuEnEDIAR)
-        var channels = [channel(.host), channel(.remote)]
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var channels = try [channel(.host, root: root), channel(.remote, root: root)]
         let events = Mutex([PipelineProgressEvent]())
         var phases: [String] = []
         try runner.runEDIARSources(&channels, checkCancel: {}, onProgress: { event in
@@ -124,16 +36,17 @@ import Testing
             phases.append("Nemotron")
             return { channel in
                 if channel.id == .host && failsInNemotron { throw PipelineError("source failure") }
-                return ([0.9, 0, 0, 0, 0, 0, 0, 0], 0)
+                return (TurnSegmentationTests.probabilities(10, [(0..<10, 0, 0.9)]), 0)
             }
         } makeEmbeddings: {
             phases.append("WeSpeaker")
-            return { url in
-                if url.lastPathComponent.contains(".host_") { throw PipelineError("source failure") }
+            return { channel, samples in
+                #expect(samples.count == 12_800)
+                if channel.id == .host { throw PipelineError("source failure") }
                 return [1] + [Float](repeating: 0, count: 255)
             }
         }
-        #expect(phases == ["Nemotron", "release", "WeSpeaker"])
+        #expect(phases == ["Nemotron", "release", "WeSpeaker", "release"])
         #expect(channels[0].diarizationStatus == .failed && channels[0].detectedVoiceCount == nil)
         #expect(channels[0].windowMask == [true, true, true])
         #expect(channels[0].warnings.map(\.sourceID) == [.host])
@@ -143,6 +56,89 @@ import Testing
         #expect(recorded.map(\.channel) == ["host", "remote", "host", "host", "remote", "remote"])
         #expect(recorded.map(\.state) == [.started, .started, .started, .failed, .started, .completed])
         #expect(recorded.allSatisfy { $0.total == 0 })
+    }
+
+    @Test func shortSpeechUsesNemotronWithoutWeSpeakerInference() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = PipelineRunner(modelRoot: root, pipeline: .multilingualV2RuEnEDIAR)
+        var channels = [try channel(.host, root: root)]
+        try runner.runEDIARSources(&channels, checkCancel: {}, onProgress: nil, betweenModels: {}) {
+            return { _ in ([0.9, 0, 0, 0, 0, 0, 0, 0], 0) }
+        } makeEmbeddings: {
+            return { _, _ in
+                Issue.record("Short speech reached WeSpeaker inference")
+                return []
+            }
+        }
+        #expect(channels[0].diarizationStatus == .completed)
+        #expect(channels[0].detectedVoiceCount == 1)
+        #expect(channels[0].intervals == [.init(start: 0, end: 0.08, speaker: 0)])
+        #expect(channels[0].windowMask == [true, false, false])
+    }
+
+    @Test func sourceOutcomesDriveCountsWarningsAndWindowGate() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = PipelineRunner(modelRoot: root, pipeline: .multilingualV2RuEnEDIAR)
+        let input = try channel(.host, root: root)
+        let silence = [Float](repeating: 0, count: 8)
+        let active = TurnSegmentationTests.probabilities(2, [(1..<2, 0, 0.9)])
+        let overflow = TurnSegmentationTests.probabilities(10, [(0..<10, 0, 0.4), (0..<10, 1, 0.2)])
+        let cases: [(values: [Float], peak: Float, maxTime: Double, count: Int?)] = [
+            ([], 0.4, 50, 0), ([], Float(0.4).nextUp, 50, nil),
+            (silence, 0.55, 50, 0), (silence, Float(0.55).nextUp, 50, nil),
+            ([0.9], 0, 50, nil), ([.nan] + Array(silence.dropLast()), 0, 50, nil),
+            (active, 0, 0.04, nil), (active, 0, 50, 1), (overflow, 0, 50, 1),
+        ]
+        for item in cases {
+            var channels = [PipelineRunner.ChannelAudio(
+                id: input.id, originalURL: input.originalURL, recognitionURL: input.recognitionURL,
+                originalRelPath: input.originalRelPath, recognitionRelPath: input.recognitionRelPath,
+                sha256: input.sha256, frameCount: input.frameCount, duration: item.maxTime
+            )]
+            try runner.runEDIARSources(&channels, checkCancel: {}, onProgress: nil, betweenModels: {}) {
+                { _ in (item.values, item.peak) }
+            } makeEmbeddings: {
+                { _, _ in [Float](repeating: 0, count: 256) }
+            }
+            let channel = try #require(channels.first)
+            #expect(channel.detectedVoiceCount == item.count)
+            #expect(channel.diarizationStatus == (item.count == nil ? .failed : .completed))
+            #expect(channel.warnings.map(\.sourceID) == (item.count == nil ? [.host] : []))
+            #expect(channel.windowMask == (item.count == 1 ? [true, false, false] : [true, true, true]))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func cancellationEscapesBothInferencePhases(failsInNemotron: Bool) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = PipelineRunner(modelRoot: root, pipeline: .multilingualV2RuEnEDIAR)
+        let input = try channel(.host, root: root)
+        var channels = [input]
+        var phases: [String] = []
+        #expect(throws: CancellationError.self) {
+            try runner.runEDIARSources(&channels, checkCancel: {}, onProgress: nil, betweenModels: { phases.append("release") }) {
+                phases.append("Nemotron")
+                return { _ in
+                    if failsInNemotron { throw CancellationError() }
+                    return (TurnSegmentationTests.probabilities(10, [(0..<10, 0, 0.9)]), 0)
+                }
+            } makeEmbeddings: {
+                phases.append("WeSpeaker")
+                return { _, _ in throw CancellationError() }
+            }
+        }
+        let expected = ["Nemotron", "release"] + (failsInNemotron ? [] : ["WeSpeaker", "release"])
+        #expect(phases == expected)
+        #expect(channels[0].diarizationStatus == .disabled)
+    }
+
+    @Test func voiceEmbeddingSpaceStaysCompatible() {
+        let expected = "wespeaker-resnet34lm/f56204883f2de969f584af7893e5373575556b422190c14c206a5fd94f3d7fe6/speech-swift-cmn1-mlx-metal/l2-256-v1"
+        #expect(VoiceEmbeddingProtocol.embeddingSpaceID == expected)
     }
 
     @Test(arguments: ["Nemotron", "WeSpeaker"])
@@ -158,7 +154,7 @@ import Testing
             }
             Issue.record("Expected a mandatory model load to fail")
         } catch let error as PipelineError {
-            #expect(error.message == "eDIAR · \(component): load error")
+            #expect(error.message == "Nemotron + WeSpeaker · \(component): load error")
         }
         #expect(channels.allSatisfy { $0.diarizationStatus == .disabled })
     }
@@ -166,8 +162,7 @@ import Testing
     @Test func nativeSourcesMatchOnReversedOrder() throws {
         guard let eval = ProcessInfo.processInfo.environment["EDIAR_EVAL_ROOT"] else { return }
         let root = URL(fileURLWithPath: eval, isDirectory: true)
-        let metallib = try #require(ProcessInfo.processInfo.environment["EDIAR_EVAL_METALLIB"])
-        GPU.metallib = URL(fileURLWithPath: metallib)
+        try TurnMelTests.configureMetal.get()
         let cacheLimit = Memory.cacheLimit
         let runner = PipelineRunner(modelRoot: root.appendingPathComponent("models"), pipeline: .multilingualV2RuEnEDIAR)
         for fixture in ["agents", "final"] {
