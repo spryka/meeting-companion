@@ -20,7 +20,7 @@
 В версии **2.3.0 (сборка 110)** появилась [автоочистка записей](#автоочистка-записей).
 DMG для Apple Silicon доступен на странице [последнего стабильного релиза](https://github.com/spryka/meeting-companion/releases/latest).
 
-Для тестирования **2.4.0-beta.3 (113)** скачайте [бета-версию для Apple Silicon](https://github.com/spryka/meeting-companion/releases/download/v2.4.0-beta.3/Meeting-Companion-2.4.0-beta.3-arm64.dmg). В **Настройки → Транскрибация** выберите **GigaAM Multilingual-v2 ru-en + eDIAR** и нажмите **Скачать**. Приложение загрузит GigaAM с Hugging Face (1,56 ГБ), а также модели для разделения голосов. После подготовки распознавание работает офлайн. Для проверки на знакомой встрече откройте её в библиотеке и нажмите **Повторно распознать**. Для повтора нужны исходные дорожки.
+Для тестирования **2.4.0-beta.4 (116)** скачайте [бета-версию для Apple Silicon](https://github.com/spryka/meeting-companion/releases/download/v2.4.0-beta.4/Meeting-Companion-2.4.0-beta.4-arm64.dmg). В «Настройки → Транскрибация» выберите «GigaAM Multilingual-v2 ru-en + WeSpeaker» и нажмите «Скачать». Приложение загрузит GigaAM (1,56 ГБ) и модели разделения голосов. После этого распознавание работает офлайн. Для сравнения откройте запись с сохранёнными исходными дорожками и нажмите «Повторно распознать».
 
 [Все версии](https://github.com/spryka/meeting-companion/releases)
 · [История изменений](CHANGELOG.md)

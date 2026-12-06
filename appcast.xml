@@ -5,6 +5,16 @@
         <description>Обновления Meeting Companion для Apple Silicon</description>
         <language>ru</language>
         <item>
+            <title>2.4.0-beta.4</title>
+            <pubDate>Sun, 06 Dec 2026 17:05:00 +0300</pubDate>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>116</sparkle:version>
+            <sparkle:shortVersionString>2.4.0-beta.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/spryka/meeting-companion/releases/download/v2.4.0-beta.4/Meeting-Companion-2.4.0-beta.4-arm64.zip" length="18511684" type="application/octet-stream" sparkle:edSignature="nbZoM6xIEniy1Swkb6WUngS+BATbZrxgf0F9Fcj9/bcWi2NPeg5o7r1QYC2K9Lvz6N0uYb7JH5nIHxWe0JuNBQ=="/>
+        </item>
+        <item>
             <title>2.4.0-beta.3</title>
             <pubDate>Mon, 30 Nov 2026 01:54:14 +0300</pubDate>
             <sparkle:channel>beta</sparkle:channel>
