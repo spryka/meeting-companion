@@ -5,7 +5,7 @@ import Synchronization
 /// Settings captured at enqueue. A nil pipeline resolves to the app selection at start.
 public struct ProcessingJobSettings: Equatable, Sendable {
     public let pipeline: RecognitionPipeline?
-    public let echoCancellation: Bool
+    public let echoCancellationMode: EchoCancellationMode
     public let voiceMatchPolicy: VoiceMatchPolicy?
     public let voiceFeatureGeneration: UUID?
 
@@ -13,12 +13,12 @@ public struct ProcessingJobSettings: Equatable, Sendable {
 
     public init(
         pipeline: RecognitionPipeline?,
-        echoCancellation: Bool,
+        echoCancellationMode: EchoCancellationMode,
         voiceMatchPolicy: VoiceMatchPolicy? = nil,
         voiceFeatureGeneration: UUID? = nil
     ) {
         self.pipeline = pipeline
-        self.echoCancellation = echoCancellation
+        self.echoCancellationMode = echoCancellationMode
         self.voiceMatchPolicy = voiceMatchPolicy
         self.voiceFeatureGeneration = voiceFeatureGeneration
     }
@@ -59,7 +59,7 @@ public protocol TranscriptionRunnerProtocol: Sendable {
     func run(
         recording: URL,
         pipeline: RecognitionPipeline,
-        echoCancellation: Bool,
+        echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?
     ) async throws -> URL
 }
@@ -594,7 +594,7 @@ public actor ProcessingService {
         let pipeline = settings.pipeline ?? selectedPipeline.withLock { $0 }
         let nextJob = ProcessingJob(
             id: queuedJob.id, recordingURL: queuedJob.recordingURL,
-            settings: .init(pipeline: pipeline, echoCancellation: settings.echoCancellation,
+            settings: .init(pipeline: pipeline, echoCancellationMode: settings.echoCancellationMode,
                             voiceMatchPolicy: settings.voiceMatchPolicy, voiceFeatureGeneration: settings.voiceFeatureGeneration),
             enqueuedAt: queuedJob.enqueuedAt, stoppedCapture: queuedJob.stoppedCapture
         )
@@ -694,7 +694,7 @@ public actor ProcessingService {
                 let returnedURL = try await transcriptionRunner.run(
                     recording: nextJob.recordingURL,
                     pipeline: pipeline,
-                    echoCancellation: nextJob.settings.echoCancellation
+                    echoCancellationMode: nextJob.settings.echoCancellationMode
                 ) { progress in
                     if let warning = progress.warning { warnings.append(warning) }
                     continuation.yield(progress)
@@ -988,7 +988,7 @@ public struct ProcessingProgressSnapshot: Equatable, Sendable {
         jobID = job.id
         pipeline = job.settings.pipeline
         route = Station.allCases.filter {
-            ($0 != .echo || job.settings.echoCancellation)
+            ($0 != .echo || job.settings.echoCancellationMode != .off)
                 && ($0 != .correction || job.settings.pipeline?.usesParakeet == true)
                 && ($0 != .voices || job.settings.voiceIdentification)
         }

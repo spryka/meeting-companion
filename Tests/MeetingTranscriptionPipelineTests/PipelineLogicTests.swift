@@ -171,13 +171,13 @@ struct PipelineLogicTests {
     }
 
     @Test func testGroupTurnsPunctuationAndPause() {
-        // Test 1: Pause >= 2.0s triggers split
+        // A thinking pause inside a sentence keeps the phrase intact.
         let wordsWithPause = [
             PipelineWord(start: 0.0, end: 1.0, text: "Первая", speaker: 1),
-            PipelineWord(start: 3.5, end: 4.5, text: "Вторая", speaker: 1) // gap = 2.5s >= 2.0s
+            PipelineWord(start: 3.5, end: 4.5, text: "Вторая", speaker: 1)
         ]
         let turnsPause = PipelineLogic.groupTurns(wordsWithPause)
-        #expect(turnsPause.count == 2)
+        #expect(turnsPause.map(\.text) == ["Первая Вторая"])
 
         // Test 2: Punctuation split after 15s
         let wordsPunct = [
@@ -186,9 +186,7 @@ struct PipelineLogicTests {
             PipelineWord(start: 16.0, end: 17.0, text: "Продолжение", speaker: 1)
         ]
         let turnsPunct = PipelineLogic.groupTurns(wordsPunct)
-        #expect(turnsPunct.count == 2)
-        #expect(turnsPunct[0].text == "Начало предложения.")
-        #expect(turnsPunct[1].text == "Продолжение")
+        #expect(turnsPunct.map(\.text) == ["Начало предложения.", "Продолжение"])
     }
 
     @Test func testGroupTurnIndices() {
@@ -198,9 +196,68 @@ struct PipelineLogicTests {
             PipelineWord(start: 4.5, end: 5.0, text: "Слово3", speaker: 1) // 2.5s pause
         ]
         let groups = PipelineLogic.groupTurnIndices(words)
-        #expect(groups.count == 2)
-        #expect(groups[0] == [0, 1])
-        #expect(groups[1] == [2])
+        #expect(groups == [[0, 1, 2]])
+    }
+
+    @Test(arguments: [
+        (".", 1.49, 1), (".", 1.5, 2), ("", 1.5, 1), ("", 4.99, 1), ("", 5.0, 2), ("", -0.05, 1)
+    ])
+    func pauseBoundaries(punctuation: String, gap: Double, count: Int) {
+        let words = [
+            PipelineWord(start: 0, end: 1, text: "до" + punctuation, speaker: 1),
+            PipelineWord(start: 1 + gap, end: 2 + gap, text: "после", speaker: 1)
+        ]
+        #expect(PipelineLogic.groupTurns(words).count == count)
+    }
+
+    @Test func earlierSpeakerCanYieldDuringGapBetweenAdjacentUnits() {
+        let words = [
+            PipelineWord(start: 8, end: 10, text: "B₀", speaker: 2),
+            PipelineWord(start: 9, end: 10, text: "A₁", speaker: 1),
+            PipelineWord(start: 10.5, end: 11, text: "B₁", speaker: 2),
+            PipelineWord(start: 11.8, end: 13, text: "A₂", speaker: 1)
+        ]
+        #expect(PipelineLogic.groupTurnIndices(words) == [[0, 2], [1], [3]])
+    }
+
+    @Test(arguments: ["A₁", "A₁."])
+    func externalBreakAtNextStartSurvivesMerge(text: String) {
+        let words = [
+            PipelineWord(start: 1, end: 8, text: "A₀.", speaker: 1),
+            PipelineWord(start: 2, end: 3, text: text, speaker: 1),
+            PipelineWord(start: 6, end: 7, text: "A₂", speaker: 1)
+        ]
+        #expect(PipelineLogic.groupTurns(words).map(\.text) == ["A₀. \(text) A₂"])
+        #expect(PipelineLogic.groupTurns(words, [6]).map(\.text) == ["A₀. \(text)", "A₂"])
+    }
+
+    @Test func gapUsesMaximumEndOfOverlappingWords() {
+        let words = [
+            PipelineWord(start: 0, end: 5, text: "A₀", speaker: 1),
+            PipelineWord(start: 2, end: 3, text: "A₁", speaker: 1),
+            PipelineWord(start: 6.6, end: 7, text: "A₂", speaker: 1)
+        ]
+        #expect(PipelineLogic.groupTurns(words) == [.init(start: 0, end: 7, text: "A₀ A₁ A₂", speaker: 1)])
+    }
+
+    @Test func paragraphDurationUsesCompletedAndProjectedEnds() {
+        let first = PipelineWord(start: 0, end: 2, text: "Первая.", speaker: 1)
+        let second = PipelineWord(start: 2, end: 16, text: "Вторая.", speaker: 1)
+        let third = PipelineWord(start: 16.1, end: 18, text: "Третья.", speaker: 1)
+        #expect(PipelineLogic.groupTurnIndices([first, second, third]) == [[0, 1], [2]])
+        let shorter = PipelineWord(start: 0, end: 12, text: "Первая.", speaker: 1)
+        let longer = PipelineWord(start: 12.1, end: 31, text: "Вторая.", speaker: 1)
+        #expect(PipelineLogic.groupTurnIndices([shorter, longer]) == [[0], [1]])
+    }
+
+    @Test(arguments: [("слово", 30.0, 1), ("слово", 30.6, 2), ("слово,", 30.0, 2),
+                      ("слово;", 30.0, 2), ("слово:", 30.0, 2)])
+    func softDurationLimit(text: String, start: Double, count: Int) {
+        let words = [
+            PipelineWord(start: 0, end: 30, text: text, speaker: 1),
+            PipelineWord(start: start, end: 31, text: "дальше", speaker: 1)
+        ]
+        #expect(PipelineLogic.groupTurns(words).count == count)
     }
 
     @Test func testMergedTurnsChannelOffset() {
@@ -369,7 +426,9 @@ struct SubprocessRunnerCancellationTests {
         try FileManager.default.createDirectory(at: recordingRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Tests/Fixtures/transcript-document/valid_parakeet_off.json")
-        let document = try TranscriptDocument.load(from: fixture, recordingDirectory: recordingRoot)
+        var payload = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as? [String: Any])
+        payload["aec"] = ["mode": "off", "requested": false, "outcome": "disabled"]
+        let document = try JSONDecoder().decode(TranscriptDocument.self, from: JSONSerialization.data(withJSONObject: payload))
         let prepared = try TranscriptPublisher(recordingDirectory: preparedRoot).publish(document: document, audioMixData: Data([1])).deletingLastPathComponent()
         try FileManager.default.createDirectory(at: recordingRoot.appendingPathComponent("raw/transcripts"), withIntermediateDirectories: true)
         let recording = recordingRoot.appendingPathComponent("meeting.m4a")

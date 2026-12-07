@@ -30,7 +30,8 @@ func printHelp() {
       --source-root <path>    Source directory with verified models for initial preparation
       --pipeline <id>        Select recognition pipeline (\(RecognitionPipeline.allCases.map(\.rawValue).joined(separator: ", ")))
       --parakeet              Legacy alias for --pipeline gigaam-v3-parakeet
-      --echo-cancel           Enable WebRTC AEC3 echo cancellation on microphone
+      --echo-cancel-mode <off|auto|on>  Microphone echo cancellation (default: off)
+      --echo-cancel           Alias for --echo-cancel-mode on
       --result-id <id>        Explicit resultID for the transcript version
     """
     print(help)
@@ -41,6 +42,25 @@ func emitProgress(_ event: PipelineProgressEvent) {
     if let data = line.data(using: .utf8) {
         FileHandle.standardOutput.write(data)
     }
+}
+
+func publish(_ result: PipelineResult, sources: RecordingSources) throws -> URL {
+    defer {
+        if let directory = result.stagingDirectory { try? FileManager.default.removeItem(at: directory) }
+    }
+    emitProgress(PipelineProgressEvent(stage: .publication, completed: 0, total: 0, state: .started))
+    return try TranscriptPublisher(recordingDirectory: sources.recordingDirectory).publish(
+        document: result.document,
+        audioMixURL: result.audioMixURL,
+        aecAudioURL: result.aecAudioURL,
+        correctionJournalData: result.correctionJournalData,
+        voiceQuality: result.voiceQuality,
+        recordingStem: sources.stem,
+        hostAudioRelPath: sources.hostRelPath,
+        remoteAudioRelPath: sources.remoteRelPath,
+        checkCancel: checkCancel,
+        onWarning: { emitProgress(PipelineProgressEvent(stage: .warning, completed: 0, total: 1, warning: $0)) }
+    )
 }
 
 do {
@@ -64,7 +84,7 @@ do {
 
     var legacyParakeet = false
     var selectedPipeline: RecognitionPipeline?
-    var echoCancel = false
+    var echoMode: EchoCancellationMode?
     var checkOnly = false
     var prepareOnly = false
     var voiceOnly = false
@@ -92,8 +112,15 @@ do {
             selectedPipeline = pipeline
             idx += 2
         case "--echo-cancel":
-            echoCancel = true
+            echoMode = .on
             idx += 1
+        case "--echo-cancel-mode":
+            guard idx + 1 < rawArgs.count, let mode = EchoCancellationMode(rawValue: rawArgs[idx + 1]) else {
+                FileHandle.standardError.write(Data("Error: --echo-cancel-mode requires off, auto or on\n".utf8))
+                exit(2)
+            }
+            echoMode = mode
+            idx += 2
         case "--check", "--availability":
             checkOnly = true
             idx += 1
@@ -148,7 +175,7 @@ do {
     let pipeline = selectedPipeline ?? (legacyParakeet ? .gigaamV3Parakeet : .gigaamV3)
 
     if voiceOnly || checkVoice || prepareVoice {
-        guard !prepareOnly, !checkOnly, !legacyParakeet, selectedPipeline == nil, !echoCancel, explicitResultID == nil,
+        guard !prepareOnly, !checkOnly, !legacyParakeet, selectedPipeline == nil, echoMode == nil, explicitResultID == nil,
               [voiceOnly, checkVoice, prepareVoice].filter({ $0 }).count == 1,
               positional.count == (voiceOnly ? 1 : 0) else {
             throw VoiceEmbeddingProtocol.Invalid.request
@@ -256,7 +283,7 @@ do {
         let customRunner = PipelineRunner(
             modelRoot: customModelRoot,
             pipeline: pipeline,
-            echoCancelEnabled: echoCancel
+            echoCancellationMode: echoMode ?? .off
         )
 
         let stem = hostURL.deletingPathExtension().lastPathComponent
@@ -277,20 +304,7 @@ do {
             onProgress: emitProgress
         )
 
-        emitProgress(PipelineProgressEvent(stage: .publication, completed: 0, total: 0, state: .started))
-        let publisher = TranscriptPublisher(recordingDirectory: outputDir)
-        let publishedURL = try publisher.publish(
-            document: res.document,
-            audioMixURL: res.audioMixURL,
-            aecAudioURL: res.aecAudioURL,
-            correctionJournalData: res.correctionJournalData,
-            voiceQuality: res.voiceQuality,
-            recordingStem: stem,
-            hostAudioRelPath: sources.hostRelPath,
-            remoteAudioRelPath: sources.remoteRelPath,
-            checkCancel: checkCancel,
-            onWarning: { emitProgress(PipelineProgressEvent(stage: .warning, completed: 0, total: 1, warning: $0)) }
-        )
+        let publishedURL = try publish(res, sources: sources)
         print("Success: Published transcript to \(publishedURL.path)")
         exit(0)
     }
@@ -307,7 +321,7 @@ do {
     let runner = PipelineRunner(
         modelRoot: modelRoot,
         pipeline: pipeline,
-        echoCancelEnabled: echoCancel
+        echoCancellationMode: echoMode ?? .off
     )
     let resultID = explicitResultID ?? ("res_" + UUID().uuidString.prefix(8).lowercased())
 
@@ -318,20 +332,7 @@ do {
         onProgress: emitProgress
     )
 
-    emitProgress(PipelineProgressEvent(stage: .publication, completed: 0, total: 0, state: .started))
-    let publisher = TranscriptPublisher(recordingDirectory: sources.recordingDirectory)
-    let publishedURL = try publisher.publish(
-        document: pipelineResult.document,
-        audioMixURL: pipelineResult.audioMixURL,
-        aecAudioURL: pipelineResult.aecAudioURL,
-        correctionJournalData: pipelineResult.correctionJournalData,
-        voiceQuality: pipelineResult.voiceQuality,
-        recordingStem: sources.stem,
-        hostAudioRelPath: sources.hostRelPath,
-        remoteAudioRelPath: sources.remoteRelPath,
-            checkCancel: checkCancel,
-            onWarning: { emitProgress(PipelineProgressEvent(stage: .warning, completed: 0, total: 1, warning: $0)) }
-    )
+    let publishedURL = try publish(pipelineResult, sources: sources)
 
     print("Success: Published transcript version \(resultID) to \(publishedURL.path)")
     exit(0)

@@ -171,6 +171,7 @@ public final class StoppedRecording: StoppedCaptureProtocol, @unchecked Sendable
         report.microphoneRecoveryEvents = report.microphoneRecoveryEvents?.map {
             MicrophoneRecoveryEvent(timestamp: max(0, $0.timestamp - startedAt.seconds), reason: $0.reason)
         }
+        report.muteSampleRanges = sourceFiles.muteSampleRanges
         self.report = report
     }
 

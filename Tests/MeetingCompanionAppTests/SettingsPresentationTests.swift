@@ -9,6 +9,36 @@ import Testing
 
 @MainActor
 struct SettingsPresentationTests {
+    @Test(arguments: [nil, false, true] as [Bool?])
+    func echoModeMigratesAndExplicitChoiceWins(legacy: Bool?) throws {
+        let (defaults, suite) = createTestDefaults()
+        let (root, appData) = try createTestDirectories()
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        defaults.set(root.path, forKey: "recordingsDirectory")
+        if let legacy { defaults.set(legacy, forKey: "echoCancellation") }
+        let migrated = isolatedRecorderModel(defaults: defaults, appDataDirectory: appData)
+        #expect(migrated.echoCancellationMode == (legacy == true ? .on : .off))
+        #expect(EchoCancellationMode.allCases == [.off, .auto, .on])
+        for mode in EchoCancellationMode.allCases {
+            migrated.echoCancellationMode = mode
+            #expect(defaults.string(forKey: "echoCancellationMode") == mode.rawValue)
+            let reloaded = isolatedRecorderModel(defaults: defaults, appDataDirectory: appData)
+            #expect(reloaded.echoCancellationMode == mode)
+        }
+        let lock = migrated
+        #expect(lock.canChangeEchoCancellationMode)
+        lock.isRecording = true
+        #expect(!lock.canChangeEchoCancellationMode)
+        lock.isRecording = false
+        lock.isBusy = true
+        #expect(!lock.canChangeEchoCancellationMode)
+        lock.isBusy = false
+        lock.transcriptionJobs = 1
+        #expect(!lock.canChangeEchoCancellationMode)
+        lock.transcriptionJobs = 0
+        #expect(lock.canChangeEchoCancellationMode)
+    }
+
     @Test(arguments: [false, true])
     func closingVoiceSettingsRefreshesPeopleInOpenEditor(closesBeforeCommit: Bool) async throws {
         let fixture = try SpeakerReviewFixture()
@@ -768,7 +798,7 @@ struct SettingsPresentationTests {
             await withCheckedContinuation { continuation = $0 }
             return ("Все файлы проверены.", true)
         }
-        func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+        func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
             onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL { recording }
     }
 
@@ -915,7 +945,7 @@ struct SettingsPresentationTests {
 
         // Queue snapshot arrives
         let job = await service.enqueue(recordingURL: temp.appendingPathComponent("test.m4a"),
-                                        settings: .init(pipeline: .gigaamV3, echoCancellation: false))
+                                        settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off))
         for _ in 0..<100 { await Task.yield() }
         #expect(model.diagnosticSummary?.contains("weights.fp16.safetensors") == true,
                 "Queue snapshot must not clobber active progress")

@@ -305,72 +305,20 @@ public enum PipelineLogic {
     }
 
     public static func groupTurns(_ words: [PipelineWord], _ externalBreaks: [Double] = []) -> [PipelineWord] {
-        guard !words.isEmpty else { return [] }
-        let sorted = words.sorted { $0.start < $1.start }
-        var result: [PipelineWord] = []
-        var current: [PipelineWord] = []
-
-        func flush() {
-            guard !current.isEmpty else { return }
-            let text = current.map(\.text).joined(separator: " ")
-            let start = current[0].start
-            let end = current.map(\.end).max()!
-            let speaker = current[0].speaker
-            result.append(PipelineWord(start: start, end: end, text: text, speaker: speaker))
-            current.removeAll()
+        groupTurnIndices(words, externalBreaks: externalBreaks).map { indices in
+            let group = indices.map { words[$0] }
+            return PipelineWord(start: group[0].start, end: group.map(\.end).max()!,
+                                text: group.map(\.text).joined(separator: " "), speaker: group[0].speaker)
         }
-
-        for word in sorted {
-            if current.isEmpty {
-                current.append(word)
-                continue
-            }
-            let prev = current.last!
-            let speakerChanged = (word.speaker != prev.speaker)
-            let boundaryCut = TranscriptParagraphs.shouldBreak(
-                start: current[0].start, previousEnd: prev.end, previousText: prev.text,
-                nextStart: word.start, nextEnd: word.end
-            )
-            let externalCut = externalBreaks.contains { $0 > current[0].start && $0 <= word.start }
-
-            if speakerChanged || boundaryCut || externalCut {
-                flush()
-            }
-            current.append(word)
-        }
-        flush()
-        return result
     }
 
     public static func groupTurnIndices(_ words: [PipelineWord]) -> [[Int]] {
-        guard !words.isEmpty else { return [] }
-        var groups: [[Int]] = []
-        var current: [Int] = []
+        groupTurnIndices(words, externalBreaks: [])
+    }
 
-        for (idx, word) in words.enumerated() {
-            if current.isEmpty {
-                current.append(idx)
-                continue
-            }
-            let prevIdx = current.last!
-            let prev = words[prevIdx]
-            let speakerChanged = (word.speaker != prev.speaker)
-            let boundaryCut = TranscriptParagraphs.shouldBreak(
-                start: words[current[0]].start, previousEnd: prev.end, previousText: prev.text,
-                nextStart: word.start, nextEnd: word.end
-            )
-
-            if speakerChanged || boundaryCut {
-                groups.append(current)
-                current = [idx]
-            } else {
-                current.append(idx)
-            }
-        }
-        if !current.isEmpty {
-            groups.append(current)
-        }
-        return groups
+    private static func groupTurnIndices(_ words: [PipelineWord], externalBreaks: [Double]) -> [[Int]] {
+        TranscriptParagraphs.groupWordIndices(words, speakerID: \.speaker, start: \.start, end: \.end,
+                                              text: \.text, externalBreaks: externalBreaks)
     }
 
     public static func mergeTwoChannels(
@@ -380,13 +328,9 @@ public enum PipelineLogic {
         let hostSpeakers = Set(host.compactMap(\.speaker) + [1])
         let offset = hostSpeakers.max() ?? 1
 
-        let hostSorted = host.sorted { $0.start < $1.start }
-        let remoteOffset = remote.map { w -> PipelineWord in
-            var w = w
-            w.speaker = (w.speaker ?? 1) + offset
-            return w
-        }.sorted { $0.start < $1.start }
+        let remoteOffset = remote.map { $0.with(speaker: ($0.speaker ?? 1) + offset) }
 
-        return groupTurns(hostSorted + remoteOffset)
+        // Input ordinals break ties host-first.
+        return groupTurns(host + remoteOffset)
     }
 }

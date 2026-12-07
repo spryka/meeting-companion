@@ -233,9 +233,11 @@ final class TranscriptReviewWindowModel: ObservableObject {
 
     static func continuationTurnIDs(in rows: [Row]) -> Set<String> {
         Set(zip(rows, rows.dropFirst()).compactMap { previous, row in
-            guard previous.hasSavedName, row.hasSavedName, previous.name == row.name,
+            guard previous.hasSavedName == row.hasSavedName,
+                  previous.name.trimmingCharacters(in: .whitespacesAndNewlines) == row.name.trimmingCharacters(in: .whitespacesAndNewlines),
                   previous.personID == row.personID, previous.nameOrigin == row.nameOrigin,
-                  previous.speakerID == row.speakerID, previous.sourceID == row.sourceID else {
+                  previous.speakerID == row.speakerID, previous.sourceID == row.sourceID,
+                  TranscriptParagraphs.continuesHeader(gap: row.start - previous.end) else {
                 return nil
             }
             return row.id
@@ -244,7 +246,7 @@ final class TranscriptReviewWindowModel: ObservableObject {
 
     enum SpeakerAssignmentScope: String, CaseIterable, Identifiable, Sendable {
         case thisTurn = "Только эта реплика"
-        case allVoiceGroup = "Реплики этого голоса отсюда до конца"
+        case allVoiceGroup = "Вся группа"
         var id: String { rawValue }
     }
 
@@ -698,7 +700,7 @@ final class TranscriptReviewWindowModel: ObservableObject {
         showVoiceReview()
         if let anchorTurnID, let row = rows.first(where: { $0.id == anchorTurnID }) {
             showOnlyUnrecognizedVoices = false
-            selectVoice(.init(sourceID: row.sourceID, localID: row.localID), anchorTurnID: anchorTurnID, scope: .single)
+            selectVoice(.init(sourceID: row.sourceID, localID: row.localID), anchorTurnID: anchorTurnID)
             return
         }
         if hasParkedVoiceInput, let parked = parkedVoiceInput {
@@ -857,7 +859,7 @@ final class TranscriptReviewWindowModel: ObservableObject {
                 guard let resolve = voiceIdentityActions?.resolveTypedPerson else { return }
                 guard let person = try resolve(draft.inputName) else {
                     setVoiceScope(.single)
-                    error = "Есть несколько людей с этим именем. Выберите человека из списка и нажмите «Применить»."
+                    error = "Есть несколько людей с этим именем. Выберите человека из списка и нажмите «Назначить этой реплике»."
                     return
                 }
                 let single = try session.previewAssignment(anchorTurnID: draft.anchorTurnID, scope: .single,
@@ -951,7 +953,7 @@ final class TranscriptReviewWindowModel: ObservableObject {
         activeDraft = nil
         showVoiceReview()
         selectVoice(TranscriptVoiceKey(sourceID: draft.sourceID, localID: draft.localID),
-                    anchorTurnID: draft.turnID, scope: draft.scope == .thisTurn ? .single : .remaining)
+                    anchorTurnID: draft.turnID, scope: draft.scope == .thisTurn ? .single : .group)
         updateVoiceName(draft.inputName)
     }
     let state: TranscriptWindowState
@@ -1097,14 +1099,14 @@ final class TranscriptReviewWindowModel: ObservableObject {
     private var waveformTask: Task<Void, Never>?
     private var index: TranscriptIntervalIndex?
     private var isClosed = false
-    struct PlaybackSeekRequest {
+    struct PlaybackSeekRequest: Equatable {
         let id: UUID
         let position: Double
     }
     private var pendingPlaybackSeek: PlaybackSeekRequest?
     private var executingPlaybackSeek: UUID?
     var playbackSeekPosition: Double { pendingPlaybackSeek?.position ?? playbackPosition }
-    struct TurnNavigation {
+    struct TurnNavigation: Equatable {
         let id: UUID
         let turnID: String
         let seek: PlaybackSeekRequest?
@@ -1112,7 +1114,10 @@ final class TranscriptReviewWindowModel: ObservableObject {
     @Published private(set) var turnNavigation: TurnNavigation?
     private var turnNavigationSettled = false
     private var turnNavigationKeyHeld = false
-    var highlightedTurnID: String? { turnNavigation?.turnID ?? activeTurnIDs.first }
+    var highlightedTurnIDs: Set<String> {
+        if let turnNavigation { return [turnNavigation.turnID] }
+        return Set(activeTurnIDs)
+    }
 
     func beginTurnNavigationGesture() { turnNavigationKeyHeld = true }
 
@@ -1309,7 +1314,7 @@ final class TranscriptReviewWindowModel: ObservableObject {
         case .loading: playbackMessage = "Загрузка аудио текущего результата…"
         case .idle, .closed: break
         }
-        activeTurnIDs = index?.readingFocusTurnID(at: playback.position).map { [$0] } ?? []
+        activeTurnIDs = index?.activeTurnIDs(at: playback.position) ?? []
         follow.update(activeIDs: activeTurnIDs, playing: playback.state == .playing)
     }
 
@@ -1535,7 +1540,7 @@ final class TranscriptReviewWindowModel: ObservableObject {
 
         do {
             let preview = try session.previewAssignment(
-                anchorTurnID: draft.turnID, scope: draft.scope == .thisTurn ? .single : .remaining,
+                anchorTurnID: draft.turnID, scope: draft.scope == .thisTurn ? .single : .group,
                 displayName: draft.inputName, replaceManuallyAssigned: draft.replaceManual
             )
             draft.preview = preview
@@ -1984,6 +1989,12 @@ struct TranscriptReviewWindowView: View {
     @State private var editorTrigger: TranscriptControl?
     @State private var pendingRowFocus: TranscriptControl?
 
+    private struct ScrollRequest: Equatable {
+        let navigation: TranscriptReviewWindowModel.TurnNavigation?
+        let followRequest: UInt64
+        let isFollowing: Bool
+    }
+
     private enum TranscriptControl: Hashable {
         case help
         case timecode(String)
@@ -2101,16 +2112,18 @@ struct TranscriptReviewWindowView: View {
                 .onTapGesture { transcriptNavigation.focus() }
 #endif
                 .onScrollPhaseChange { _, phase in model.userScrollPhaseChanged(phase) }
-                .onChange(of: model.follow.request) { _, _ in
-                    guard model.turnNavigation == nil, model.follow.isFollowing, let target = model.follow.targetID else { return }
-                    proxy.scrollTo(target, anchor: .center)
-                }
-                .onChange(of: model.turnNavigation?.id) { _, _ in
-                    if let target = model.turnNavigation?.turnID {
-                        proxy.scrollTo(target, anchor: .center)
-                    } else if model.follow.isFollowing, let target = model.follow.targetID {
-                        proxy.scrollTo(target, anchor: .center)
+                .onChange(of: ScrollRequest(navigation: model.turnNavigation, followRequest: model.follow.request,
+                                            isFollowing: model.follow.isFollowing)) { previous, current in
+                    if let navigation = current.navigation {
+                        if previous.navigation != navigation { proxy.scrollTo(navigation.turnID, anchor: .center) }
+                        return
                     }
+                    guard current.isFollowing, let target = model.follow.targetID else { return }
+                    // A seek can update follow and release navigation in the same render.
+                    if let navigation = previous.navigation, previous.isFollowing,
+                       model.activeTurnIDs.contains(navigation.turnID) { return }
+                    guard previous.navigation != nil || previous.followRequest != current.followRequest else { return }
+                    proxy.scrollTo(target, anchor: .center)
                 }
             }
 
@@ -2304,9 +2317,11 @@ struct TranscriptReviewWindowView: View {
 
     private func transcriptTurns() -> some View {
         let continuationIDs = TranscriptReviewWindowModel.continuationTurnIDs(in: model.rows)
+        let highlightedIDs = model.highlightedTurnIDs
         return LazyVStack(alignment: .leading, spacing: 8) {
             ForEach(model.rows) { row in
-                transcriptTurn(row, continuesSpeaker: continuationIDs.contains(row.id))
+                transcriptTurn(row, continuesSpeaker: continuationIDs.contains(row.id),
+                               highlighted: highlightedIDs.contains(row.id))
                     .id(row.id)
                     .task(id: pendingRowFocus?.turnID == row.id ? pendingRowFocus : nil) {
                         guard let pendingRowFocus, pendingRowFocus.turnID == row.id else { return }
@@ -2319,10 +2334,11 @@ struct TranscriptReviewWindowView: View {
         .scrollTargetLayout()
     }
 
-    private func transcriptTurn(_ row: TranscriptReviewWindowModel.Row, continuesSpeaker: Bool) -> some View {
+    private func transcriptTurn(_ row: TranscriptReviewWindowModel.Row, continuesSpeaker: Bool, highlighted: Bool) -> some View {
         let timecode = Self.clock(seconds: row.start)
         let showActions = hoveredTurnID == row.id || focusedControl?.turnID == row.id ||
             accessibilityControl?.turnID == row.id
+        let showTimecode = !continuesSpeaker || showActions || highlighted
         return HStack(alignment: .top, spacing: narrow ? 8 : 16) {
             Button {
 #if TRANSCRIPT_WINDOW_HARNESS
@@ -2336,7 +2352,8 @@ struct TranscriptReviewWindowView: View {
             } label: {
                 Text(timecode)
                     .font(.system(size: 12)).monospacedDigit()
-                    .foregroundColor(model.highlightedTurnID == row.id ? ODColors.accent : ODColors.muted)
+                    .foregroundColor(highlighted ? ODColors.accent : ODColors.muted)
+                    .opacity(showTimecode ? 1 : 0)
                     .frame(width: narrow ? 44 : 48, height: 28, alignment: .leading)
                     .contentShape(Rectangle())
             }
@@ -2381,7 +2398,7 @@ struct TranscriptReviewWindowView: View {
         .padding(.horizontal, narrow ? 8 : 12)
         .padding(.vertical, continuesSpeaker ? 8 : narrow ? 12 : 16)
         .background(
-            model.highlightedTurnID == row.id
+            highlighted
                 ? ODColors.surface.mix(with: ODColors.selected, by: 0.65)
                 : Color.clear,
             in: RoundedRectangle(cornerRadius: 10)
@@ -2699,7 +2716,7 @@ struct TranscriptReviewWindowView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("\(confirmation.affectedTurnsCount) реплик → \(confirmation.confirmedName)")
                             .fontWeight(.semibold)
-                        Text("Группа: \(draft.sourceID.rawValue) / \(draft.localID). Другие голоса и предыдущие реплики не изменятся. Ручных назначений будет заменено: \(confirmation.preview?.replacedManualAssignmentsCount ?? (confirmation.willReplaceManual && confirmation.affectedTurnsCount > 0 ? 1 : 0)).")
+                        Text("Группа: \(draft.sourceID.rawValue) / \(draft.localID). Ручных назначений будет заменено: \(confirmation.preview?.replacedManualAssignmentsCount ?? (confirmation.willReplaceManual && confirmation.affectedTurnsCount > 0 ? 1 : 0)).")
                         ForEach(Array(changedRows.prefix(3))) { row in
                             Text("• " + Self.clock(seconds: row.start) + " · " + row.name + ": " + String(row.text.prefix(96)) + (row.text.count > 96 ? "…" : ""))
                                 .padding(.leading, 8)

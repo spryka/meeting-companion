@@ -56,7 +56,7 @@ private final class SyntheticTrash: @unchecked Sendable {
 private struct PresentationRunner: TranscriptionRunnerProtocol {
     func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL { recording.appendingPathExtension("txt") }
 }
 private struct PresentationExporter: AudioExporterProtocol {
@@ -203,25 +203,21 @@ private final class PresentationLevels: AudioLevelMonitoring, @unchecked Sendabl
         #expect(clockedSelection.meeting?.id == first.id)
         model.calendar.events = [first]
         #expect(model.selectedMeeting?.id == "first")
-        var title = RecordingFormTitle(text: first.summary)
-        title.edit("Мой заголовок") // Same value operation bound by the real TextField.
+        var title = RecordingFormTitle()
+        title.custom = "Мой заголовок"
         #expect(model.presentSettings())
         clockedSelection.refresh(events: [first, next], now: now.addingTimeInterval(150))
         model.calendar.events = [try #require(clockedSelection.meeting)] // Actual subscription receives the controlled boundary's new context.
         #expect(model.selectedMeeting?.id == "next")
-        title.meetingChanged(model.selectedMeeting) // Same rule bound by actual form onChange.
-        #expect(title.text == "Мой заголовок")
+        #expect(title.text(for: model.selectedMeeting) == "Мой заголовок")
         clockedSelection.refresh(events: [first, next], now: now.addingTimeInterval(300))
         #expect(clockedSelection.meeting == nil)
         model.calendar.events = []
         #expect(model.selectedMeeting == nil)
-        title.meetingChanged(model.selectedMeeting)
-        #expect(title.text == "Мой заголовок")
-        var automatic = RecordingFormTitle(text: first.summary)
-        automatic.meetingChanged(next)
-        #expect(automatic.text == next.summary)
-        automatic.meetingChanged(nil)
-        #expect(automatic.text == "Новая встреча")
+        #expect(title.text(for: model.selectedMeeting) == "Мой заголовок")
+        let automatic = RecordingFormTitle()
+        #expect(automatic.text(for: next) == next.summary)
+        #expect(automatic.text(for: nil) == "Новая встреча")
         model.dismissSettings()
     }
 
@@ -239,6 +235,22 @@ private final class PresentationLevels: AudioLevelMonitoring, @unchecked Sendabl
         #expect(f.model.recordingSaveError == "Synthetic save failure")
         #expect(try Data(contentsOf: capture.outputURL) == bytes)
     }
+    @Test func manualStartUsesSelectedCalendarTitle() async throws {
+        let f = try RecordingFixture(); defer { f.cleanup() }
+        try await f.wait { f.model.isAttached }
+        let form = FullRecorderView(viewModel: f.model, showSettings: {})
+        let now = Date()
+        let meeting = MeetingContext(id: "selected", calendar: "synthetic",
+            summary: String(repeating: "Длинное название ", count: 8) + "встречи",
+            start: now.addingTimeInterval(60), end: now.addingTimeInterval(600))
+        f.model.calendar.events = [meeting]
+        f.model.selectedMeeting = meeting
+        try #require(await form.recordingAction.perform())
+        #expect(f.model.recordingMeetingID == meeting.id)
+        #expect(f.model.lastRecordingTitle == meeting.summary)
+        _ = try await f.session.stop(elapsed: 15, expectedSessionID: f.model.activeSessionID)
+    }
+
     @Test func solCustomTitleKeepsNoMeetingAndPersistsDisplayMetadata() async throws {
         let f = try RecordingFixture(); defer { f.cleanup() }
         try await f.wait { f.model.isAttached }

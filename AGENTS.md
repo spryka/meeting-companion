@@ -24,8 +24,8 @@ Keep changes small; use existing platform APIs.
   the native worker protocol, without importing MLX or the pipeline.
 - Extend the existing native app and offline pipeline. A different runtime,
   service or UI stack is an architectural change requiring explicit agreement.
-- Use full Xcode through DEVELOPER_DIR and its installed Metal Toolchain;
-  select TOOLCHAINS when needed instead of changing global xcode-select.
+- Use full Xcode with its installed Metal Toolchain. Check `xcode-select -p`
+  and set `TOOLCHAINS` when needed to run `xcrun metal --version`.
 
 ## Development workflow
 
@@ -74,7 +74,8 @@ artifact layout, failure behavior and evaluation method.
 - Keep host and remote WAVs on the same timeline: 16 kHz mono PCM16, silence
   included. Host is the microphone source and can contain multiple voices; do not hardcode identities.
 - Transcription must work offline after preparation. Never upload audio.
-- Merge channels by word timestamps before grouping turns; preserve overlaps.
+- Group utterances within each speaker before ordering and joining them into turns.
+  Preserve original word intervals and overlapping speech.
 - New recordings use `YYYY-MM/DD/NAME/`; final transcript, context and mixed audio stay
   there, intermediate files and source audio go in `raw/`. Full functionality requires
   canonical folder basename == recording stem (standard since 1.4.0). Legacy flat
@@ -110,6 +111,10 @@ Describe any UI, recording or permission flows you did not exercise.
 
 ## Releases
 
-Use SemVer in `Resources/Info.plist`; increment `CFBundleVersion` for a release
-build. Record user-visible changes in `CHANGELOG.md` under `[Unreleased]`, then
-move them to a dated version section for release. Keep version strings out of code.
+Use SemVer in `Resources/Info.plist`; increment `CFBundleVersion` before every local
+install (`./scripts/install-app.sh`) as well as every release build so `/Applications/`
+always reflects a new build number in Settings (`./scripts/install-app.sh` also
+auto-increments `CFBundleVersion` when it is `<=` the installed bundle unless
+`ALLOW_SAME_BUILD=1`). Record user-visible changes in `CHANGELOG.md` under
+`[Unreleased]`, then move them to a dated version section for release. Keep version
+strings out of code.

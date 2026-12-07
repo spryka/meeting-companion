@@ -19,17 +19,6 @@ public typealias ODColors = InterfaceStyle
 public typealias ODSpacing = InterfaceStyle
 
 public enum InterfaceStyle {
-    // MARK: - Spacing Scale
-    public static let s1: CGFloat = 4
-    public static let s2: CGFloat = 8
-    public static let s3: CGFloat = 12
-    public static let s4: CGFloat = 16
-    public static let s5: CGFloat = 20
-    public static let s6: CGFloat = 24
-    public static let s8: CGFloat = 32
-    public static let s10: CGFloat = 40
-    public static let s12: CGFloat = 48
-
     // MARK: - Colors (Adaptive Light / Dark from Open Design)
     public static let canvas = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.isDark ? NSColor(srgbRed: 0x10/255.0, green: 0x13/255.0, blue: 0x19/255.0, alpha: 1)
@@ -101,11 +90,6 @@ public enum InterfaceStyle {
                           : NSColor(srgbRed: 0x27/255.0, green: 0x70/255.0, blue: 0x4b/255.0, alpha: 1)
     })
 
-    public static let greenBg = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isDark ? NSColor(srgbRed: 0x20/255.0, green: 0x39/255.0, blue: 0x2d/255.0, alpha: 1)
-                          : NSColor(srgbRed: 0xed/255.0, green: 0xf6/255.0, blue: 0xf0/255.0, alpha: 1)
-    })
-
     public static let warning = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.isDark ? NSColor(srgbRed: 0xf0/255.0, green: 0xc4/255.0, blue: 0x78/255.0, alpha: 1)
                           : NSColor(srgbRed: 0x85/255.0, green: 0x53/255.0, blue: 0x09/255.0, alpha: 1)
@@ -172,6 +156,7 @@ struct ODButtonStyle: ButtonStyle {
     var primary = false
     var border = true
     var compact = false
+    var cornerRadius: CGFloat = 8
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovered = false
     func makeBody(configuration: Configuration) -> some View {
@@ -181,8 +166,8 @@ struct ODButtonStyle: ButtonStyle {
             .padding(.horizontal, 12).padding(.vertical, 8)
             .frame(minHeight: compact ? 32 : 36)
             .foregroundStyle(primary ? ODColors.primaryButtonForeground : ODColors.ink)
-            .background(primary ? (hovered && isEnabled ? ODColors.accentHover : ODColors.accent) : (hovered && isEnabled ? ODColors.hover : ODColors.surface), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(border && !primary ? ODColors.line : .clear))
+            .background(primary ? (hovered && isEnabled ? ODColors.accentHover : ODColors.accent) : (hovered && isEnabled ? ODColors.hover : ODColors.surface), in: RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(border && !primary ? ODColors.line : .clear))
             .contentShape(Rectangle())
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.48)
             .onHover { hovered = $0 }

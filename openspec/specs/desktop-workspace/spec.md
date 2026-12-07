@@ -101,17 +101,17 @@
 - **AND** unchanged text — no-op без revision/file write; blank/whitespace-only текст отклонён без потери ввода
 
 #### Scenario: W04.5 Assign one utterance
-- **GIVEN** единый редактор с default областью «Только эта реплика»
+- **GIVEN** в меню кнопки выбрана область «Только эта реплика»
 - **WHEN** имя введено/выбрано и подтверждено
 - **THEN** изменено только имя этого turn current result; текст, время, соседние turns и source/voice ID прежние
 - **AND** unchanged effective имя и personID — no-op без фиктивной правки
 - **AND** preview виден и пересчитывается при открытии, вводе, выборе подсказки и области без записи; blank/zero changes запрещают commit; только явный Confirm сохраняет актуальный preview через прежние identity/CAS проверки
 
 #### Scenario: W04.6 Assign same voice from current utterance to end
-- **GIVEN** выбрана область «Реплики этого спикера отсюда до конца»
+- **GIVEN** выбрана область «Вся группа»
 - **WHEN** пользователь явно подтверждает актуальный preview
-- **THEN** меняются текущий и следующие turns того же исходного source/voice в порядке document.turns, с сохранением прежних ручных имён и имён неизвестного происхождения, пока явно не разрешена их замена
-- **AND** более ранние turns, другие sources/voices, текст и другие resultID не меняются
+- **THEN** меняются реплики того же исходного source/voice в порядке document.turns, с сохранением прежних ручных имён и имён неизвестного происхождения, пока явно не разрешена их замена
+- **AND** другие sources/voices, текст и другие resultID не меняются
 - **AND** до confirm видны target name, source/voice, count реально изменяемых turns, count замен manual assignments и до трёх примеров с временем/прежним именем/текстом; zero changes не пишет
 - **AND** изменение name/scope/revision/result/draft требует нового preview; CAS/error не применяет частичный пакет, сохраняет ввод; Cancel до confirm не пишет
 
@@ -142,7 +142,7 @@
 
 #### Scenario: W04.11 Two speaker assignment entry points
 - **WHEN** пользователь нажимает имя у реплики либо количество говорящих в описании встречи
-- **THEN** оба входа открывают единый редактор в правой области workspace с начальной областью single от реплики и group из шапки
+- **THEN** оба входа открывают единый редактор в правой области workspace с начальной областью group
 - **AND** редактор возвращает к выбранной реплике; на узкой панели список и детали доступны поочерёдно
 
 #### Scenario: W04.12 Shared calendar suggestions
@@ -256,3 +256,12 @@
 # Owner HEADER1 refinement
 
 Workspace SHALL use one integrated header: genuine native close/minimize/zoom controls beside the reference brand (wide two lines, narrow list one line) and transcript actions on the same level. No separate repeated centered product caption or white title strip. The ordinary titled/closable/miniaturizable/resizable window SHALL retain standard accessibility, keyboard, fullscreen and dragging. Native titlebar/content layout SHALL reserve controls' actual area; header dragging SHALL not steal toolbar, search, tab or recording-card input. Settings presentation follows P01/ADR0007; this header refinement does not change it.
+
+### Requirement: Название при ручном выборе встречи
+Форма SHALL подставлять название выбранной встречи и разрешать его отредактировать.
+
+#### Scenario: Выбор события перед записью
+- **GIVEN** открыта форма новой записи
+- **WHEN** пользователь выбирает встречу
+- **THEN** поле показывает её название, запись можно начать сразу, даже если календарное название длиннее лимита для ручного ввода
+- **AND** последующая ручная правка сохраняется при фоновом обновлении календаря

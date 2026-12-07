@@ -80,6 +80,90 @@ import CryptoKit
         return (resultURL, versionDir, hostAudio, mixAudio)
     }
 
+    enum HeaderCase: CaseIterable {
+        case unnamed, trimmedName, longPause, speaker, savedName, name, person, origin
+    }
+
+    @Test(arguments: HeaderCase.allCases)
+    func adjacentParagraphsUseOneHeaderOnlyWhenIdentityAndPauseMatch(scenario: HeaderCase) throws {
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: fixture("valid_parakeet_off"))) as? [String: Any])
+        var words = try #require(json["words"] as? [[String: Any]])
+        var turns = try #require(json["turns"] as? [[String: Any]])
+        let nextStart = 1.6 + (scenario == .longPause ? 15.0 : 14.99)
+        let nextSpeaker = scenario == .speaker ? "spk_r1" : "spk_h1"
+        words[2]["speakerID"] = nextSpeaker
+        words[2]["start"] = nextStart
+        words[2]["end"] = nextStart + 1
+        turns[1]["speakerID"] = nextSpeaker
+        turns[1]["start"] = nextStart
+        turns[1]["end"] = nextStart + 1
+        json["words"] = words
+        json["baselineWords"] = words
+        json["turns"] = turns
+        let document = try JSONDecoder().decode(TranscriptDocument.self, from: JSONSerialization.data(withJSONObject: json))
+        let personID = UUID()
+        let assignment = TranscriptNameAssignment(personID: personID, origin: "manual")
+        let continuedText = "  ./черновик.txt\r\n…продолжение  "
+        var first = TranscriptTurnOverride(displayName: "Анна", assignment: assignment)
+        var second = TranscriptTurnOverride(text: continuedText, displayName: "Анна", assignment: assignment)
+        switch scenario {
+        case .unnamed:
+            first = .init()
+            second = .init(text: continuedText)
+        case .trimmedName:
+            second.displayName = " Анна "
+        case .longPause, .speaker:
+            break
+        case .savedName:
+            first = .init()
+            second = .init(text: continuedText, displayName: "Speaker 1")
+        case .name:
+            second.displayName = "Мария"
+        case .person:
+            second.assignment = .init(personID: UUID(), origin: assignment.origin)
+        case .origin:
+            second.assignment = .init(personID: personID, origin: "automaticVoiceMatch")
+        }
+        let edits = TranscriptEdits(schemaVersion: 2, resultID: document.resultID, revision: 1,
+                                   overrides: ["turn_1": first, "turn_2": second])
+        let text = try TranscriptExportFormatter().format(document: document, edits: edits)
+        let firstParagraph = "[00:00:00] \(first.displayName ?? "Speaker 1"):\nДобрый день\n\n"
+        let secondHeader = "[00:00:16] \(second.displayName ?? "Speaker 1"):\n"
+        let continuation = scenario == .unnamed || scenario == .trimmedName
+        #expect(text.hasSuffix(firstParagraph + (continuation ? "" : secondHeader) + continuedText + "\n"))
+        #expect(!text.contains("raw/transcripts"))
+    }
+
+    @Test(arguments: [16.05, 16.06])
+    func exactFifteenSecondFloatingPointPauseStartsNewHeader(nextStart: Double) throws {
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: fixture("valid_parakeet_off"))) as? [String: Any])
+        var words = try #require(json["words"] as? [[String: Any]])
+        var baseline = try #require(json["baselineWords"] as? [[String: Any]])
+        var turns = try #require(json["turns"] as? [[String: Any]])
+        words[1]["start"] = 1.01
+        words[1]["end"] = 1.06
+        baseline[1]["start"] = 1.01
+        baseline[1]["end"] = 1.06
+        turns[0]["end"] = 1.06
+        words[2]["speakerID"] = "spk_h1"
+        words[2]["start"] = nextStart
+        words[2]["end"] = nextStart + 1
+        baseline[2]["speakerID"] = "spk_h1"
+        baseline[2]["start"] = nextStart
+        baseline[2]["end"] = nextStart + 1
+        turns[1]["speakerID"] = "spk_h1"
+        turns[1]["start"] = nextStart
+        turns[1]["end"] = nextStart + 1
+        json["words"] = words
+        json["baselineWords"] = baseline
+        json["turns"] = turns
+        let document = try JSONDecoder().decode(TranscriptDocument.self, from: JSONSerialization.data(withJSONObject: json))
+        let edits = TranscriptEdits(schemaVersion: 2, resultID: document.resultID, revision: 1, overrides: [:])
+        let text = try TranscriptExportFormatter().format(document: document, edits: edits)
+        let expectsNewHeader = nextStart == 16.06
+        #expect(text.contains("[00:00:16] Speaker 1:\nПривет") == expectsNewHeader)
+    }
+
     // MARK: - 1. Export Selected Older vs Newer Version
 
     @Test func testExportSelectedOlderVsNewerVersion() throws {

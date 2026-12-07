@@ -65,11 +65,11 @@ struct TranscriptPublisherTests {
         return dir
     }
 
-    private func makeValidDocument(resultID: String = "res_test123", readyPlayback: Bool = true) throws -> TranscriptDocument {
+    private func makeValidDocument(resultID: String = "res_test123", readyPlayback: Bool = true, appliedAEC: Bool = false) throws -> TranscriptDocument {
         let source = TranscriptDocument.Source(
             id: .host,
             originalAudioPath: "raw/host.wav",
-            recognitionAudioPath: "raw/host.wav",
+            recognitionAudioPath: appliedAEC ? "raw/transcripts/\(resultID)/host_aec.wav" : "raw/host.wav",
             diarizationStatus: .completed,
             detectedVoiceCount: 1,
             correctionStatus: .completed
@@ -94,7 +94,8 @@ struct TranscriptPublisherTests {
             end: 0.5,
             wordIDs: ["w_h_1"]
         )
-        let aec = TranscriptDocument.AEC(requested: false, outcome: .disabled)
+        let aec = TranscriptDocument.AEC(requested: appliedAEC, outcome: appliedAEC ? .applied : .disabled,
+                                         mode: appliedAEC ? .auto : .off)
         let playback = readyPlayback ?
             TranscriptDocument.Playback(status: .ready, mixPath: "raw/transcripts/\(resultID)/mix.m4a") :
             TranscriptDocument.Playback(status: .unavailable, mixPath: nil)
@@ -112,6 +113,33 @@ struct TranscriptPublisherTests {
             playback: playback,
             warnings: []
         )
+    }
+
+    @Test(arguments: ["absent", "corrupt", "directory", "removed-before-commit"])
+    func appliedAECRequiresReadableStagedWAV(kind: String) throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let publisher = TranscriptPublisher(recordingDirectory: root)
+        let prior = try publisher.publish(document: makeValidDocument(resultID: "A"), audioMixData: Data([1]))
+        let before = try Data(contentsOf: prior)
+        let supplied = root.appendingPathComponent("processed.wav")
+        if kind == "corrupt" { try Data([1, 2, 3]).write(to: supplied) }
+        if kind == "directory" { try FileManager.default.createDirectory(at: supplied, withIntermediateDirectories: false) }
+        if kind == "removed-before-commit" {
+            try EchoCancellationTests.writePCM(Array(repeating: 500, count: 160), to: supplied)
+        }
+        do {
+            _ = try publisher.publish(document: makeValidDocument(resultID: "B", appliedAEC: true),
+                                      audioMixData: Data([2]), aecAudioURL: kind == "absent" ? nil : supplied,
+                                      beforeCommit: { staging in
+                if kind == "removed-before-commit" {
+                    try FileManager.default.removeItem(at: staging.appendingPathComponent("host_aec.wav"))
+                }
+            })
+            Issue.record("Applied AEC committed without a readable WAV")
+        } catch TranscriptPublishError.validationFailed {}
+        #expect(try Data(contentsOf: prior) == before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("raw/transcripts").path) == ["A"])
     }
 
     @Test func testAtomicPublishSuccess() throws {
@@ -251,7 +279,7 @@ struct TranscriptPublisherTests {
         let service = ProcessingService(transcriptionRunner: runner, audioExporter: PublicationExporter(), historyRepository: repo)
         let (stream, continuation) = AsyncStream<ProcessingService.Event>.makeStream()
         await service.addEventHandler { continuation.yield($0) }
-        let job = await service.enqueue(recordingURL: recording, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
+        let job = await service.enqueue(recordingURL: recording, settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off))
         var returned: URL?
         var warning: String?
         for await event in stream {
@@ -289,7 +317,7 @@ private struct PublicationRunner: TranscriptionRunnerProtocol {
     let metadata: URL
     func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("", true) }
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         let result = try TranscriptPublisher(recordingDirectory: recording.deletingLastPathComponent()).publish(
             document: document, audioMixData: Data([2]), recordingStem: "meeting",

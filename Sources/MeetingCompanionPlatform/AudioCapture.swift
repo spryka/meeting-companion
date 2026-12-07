@@ -60,6 +60,7 @@ struct CaptureReport: Codable, Sendable {
     var microphoneRecoveryEvents: [MicrophoneRecoveryEvent]?
     var microphoneRecoveries: Int?
     var microphoneMissing: Bool?
+    var muteSampleRanges: [MuteSampleRange]?
     var warning: String? {
         var messages: [String] = []
         if droppedBuffers > 0 {

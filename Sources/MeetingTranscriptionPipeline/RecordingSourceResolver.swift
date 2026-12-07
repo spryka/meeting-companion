@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import MeetingCompanionCore
 
 public struct RecordingSources: Sendable {
@@ -8,6 +9,7 @@ public struct RecordingSources: Sendable {
     public let remoteWAV: URL
     public let hostRelPath: String
     public let remoteRelPath: String
+    public let hostMuteSampleRanges: [MuteSampleRange]?
     public let contextWarnings: [String]
 
     public init(
@@ -17,7 +19,8 @@ public struct RecordingSources: Sendable {
         remoteWAV: URL,
         hostRelPath: String,
         remoteRelPath: String,
-        contextWarnings: [String] = []
+        contextWarnings: [String] = [],
+        hostMuteSampleRanges: [MuteSampleRange]? = nil
     ) {
         self.recordingDirectory = recordingDirectory
         self.stem = stem
@@ -26,6 +29,7 @@ public struct RecordingSources: Sendable {
         self.hostRelPath = hostRelPath
         self.remoteRelPath = remoteRelPath
         self.contextWarnings = contextWarnings
+        self.hostMuteSampleRanges = hostMuteSampleRanges
     }
 }
 
@@ -48,6 +52,8 @@ public enum RecordingResolverError: LocalizedError, Sendable {
 
 public struct RecordingSourceResolver: Sendable {
     public init() {}
+
+    private struct MuteReport: Decodable { let muteSampleRanges: [MuteSampleRange]? }
 
     /// Deterministically resolves host and remote audio recordings matching the app contract.
     /// Requires a dedicated recording folder and its exact raw source pair.
@@ -126,9 +132,14 @@ public struct RecordingSourceResolver: Sendable {
             rawDir.appendingPathComponent("\(stem).capture-report.json"),
             recordingDir.appendingPathComponent("\(stem).capture-report.json")
         ]
+        var muteRanges: [MuteSampleRange]?
         for reportURL in captureReports where fm.fileExists(atPath: reportURL.path) {
             if let data = try? Data(contentsOf: reportURL),
                let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let ranges = (try? JSONDecoder().decode(MuteReport.self, from: data))?.muteSampleRanges,
+                   let file = try? AVAudioFile(forReading: finalHost) {
+                    muteRanges = MuteSampleRange.validated(ranges, hostFrames: file.length)
+                }
                 if let dropped = report["droppedBuffers"] as? Int, dropped > 0 {
                     let secs = (report["droppedSourceSeconds"] as? Double) ?? 0
                     warnings.append(String(format: "При захвате пропущено буферов: %d; %.3f с суммарно по дорожкам.", dropped, secs))
@@ -156,7 +167,8 @@ public struct RecordingSourceResolver: Sendable {
             remoteWAV: finalRemote,
             hostRelPath: hostRel,
             remoteRelPath: remoteRel,
-            contextWarnings: warnings
+            contextWarnings: warnings,
+            hostMuteSampleRanges: muteRanges
         )
     }
 }

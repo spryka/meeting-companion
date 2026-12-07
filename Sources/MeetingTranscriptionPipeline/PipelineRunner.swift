@@ -18,6 +18,7 @@ public struct PipelineResult: Sendable {
     public let aecAudioURL: URL?
     public let correctionJournalData: Data?
     public let voiceQuality: VoiceAudioQuality?
+    public let stagingDirectory: URL?
 
     public init(
         document: TranscriptDocument,
@@ -27,7 +28,8 @@ public struct PipelineResult: Sendable {
         audioMixURL: URL? = nil,
         aecAudioURL: URL? = nil,
         correctionJournalData: Data? = nil,
-        voiceQuality: VoiceAudioQuality? = nil
+        voiceQuality: VoiceAudioQuality? = nil,
+        stagingDirectory: URL? = nil
     ) {
         self.document = document
         self.suggestions = suggestions
@@ -37,22 +39,23 @@ public struct PipelineResult: Sendable {
         self.aecAudioURL = aecAudioURL
         self.correctionJournalData = correctionJournalData
         self.voiceQuality = voiceQuality
+        self.stagingDirectory = stagingDirectory
     }
 }
 
 public final class PipelineRunner: @unchecked Sendable {
     public let modelRoot: URL
     public let pipeline: RecognitionPipeline
-    public let echoCancelEnabled: Bool
+    public let echoCancellationMode: EchoCancellationMode
 
     public init(
         modelRoot: URL,
         pipeline: RecognitionPipeline = .gigaamV3,
-        echoCancelEnabled: Bool = false
+        echoCancellationMode: EchoCancellationMode = .off
     ) {
         self.modelRoot = modelRoot.resolvingSymlinksInPath()
         self.pipeline = pipeline
-        self.echoCancelEnabled = echoCancelEnabled
+        self.echoCancellationMode = echoCancellationMode
     }
 
     struct ChannelAudio {
@@ -194,8 +197,10 @@ public final class PipelineRunner: @unchecked Sendable {
         // Stage 0: Echo Cancellation (if requested)
         // ----------------------------------------------------
         let transcriptsDir = try TranscriptPublisher.validateContainment(of: recordingDirectory)
-        let aecTempDir = transcriptsDir.appendingPathComponent(".staging-\(resultID)")
-        try FileManager.default.createDirectory(at: aecTempDir, withIntermediateDirectories: true)
+        let aecTempDir = transcriptsDir.appendingPathComponent(".staging-audio-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: aecTempDir, withIntermediateDirectories: false)
+        var finished = false
+        defer { if !finished { try? FileManager.default.removeItem(at: aecTempDir) } }
         let aecTargetURL = aecTempDir.appendingPathComponent("host_aec.wav")
 
         var aecAudioURL: URL? = nil
@@ -207,13 +212,15 @@ public final class PipelineRunner: @unchecked Sendable {
                      _ state: TranscriptionProgress.State, _ reason: String? = nil) {
             onProgress?(PipelineProgressEvent(stage: stage, channel: channel, completed: 0, total: 0, warning: reason?.isEmpty == true ? nil : reason, state: state))
         }
-        if echoCancelEnabled {
+        if echoCancellationMode != .off {
             station(.echo, "host", .started)
-            let aecResult = EchoCanceller.process(
+            let aecResult = try EchoCanceller.process(
                 host: hostURL,
                 remote: remoteURL,
                 destination: aecTargetURL,
-                requested: true,
+                mode: echoCancellationMode,
+                hostMuteSampleRanges: sources.hostMuteSampleRanges,
+                checkCancel: checkCancel,
                 onProgress: { done, total in
                     onProgress?(PipelineProgressEvent(stage: .echo, channel: "host", completed: done, total: total))
                 }
@@ -228,9 +235,17 @@ public final class PipelineRunner: @unchecked Sendable {
                 recognitionHostRelPath = "raw/transcripts/\(resultID)/host_aec.wav"
                 aecAudioURL = aecResult.audioURL
             }
-            let aecReason = aecResult.warnings.map(\.message).joined(separator: "\n")
-            station(.echo, "host", aecResult.outcome == .applied ? .completed : .skipped,
-                    aecResult.outcome == .applied ? nil : (aecReason.isEmpty ? "Подавление эха не применено." : aecReason))
+            switch aecResult.outcome {
+            case .applied:
+                station(.echo, "host", .completed)
+            case .bypassed:
+                onProgress?(PipelineProgressEvent(stage: .echo, channel: "host", completed: 0, total: 0,
+                                                  state: .skipped, skipReason: aecResult.skipReason))
+            case .failed:
+                station(.echo, "host", .failed)
+            case .disabled:
+                break
+            }
         } else {
             aecOutcome = .disabled
         }
@@ -397,7 +412,7 @@ public final class PipelineRunner: @unchecked Sendable {
         var playback: TranscriptDocument.Playback
 
         do {
-            try AudioMixer.prepareMix(host: hostURL, remote: remoteURL, destination: stagingMixURL)
+            try AudioMixer.prepareMix(host: recognitionHostURL, remote: remoteURL, destination: stagingMixURL)
             finalMixURL = stagingMixURL
             playback = TranscriptDocument.Playback(
                 status: .ready,
@@ -450,7 +465,8 @@ public final class PipelineRunner: @unchecked Sendable {
         let document = try Self.assembleDocument(
             channels: channels,
             resultID: resultID,
-            aec: TranscriptDocument.AEC(requested: echoCancelEnabled, outcome: aecOutcome),
+            aec: TranscriptDocument.AEC(requested: echoCancellationMode != .off,
+                                        outcome: aecOutcome, mode: echoCancellationMode),
             playback: playback,
             additionalWarnings: additionalWarnings,
             diarizationModel: pipeline.diarizationModel
@@ -463,6 +479,7 @@ public final class PipelineRunner: @unchecked Sendable {
 
         onProgress?(PipelineProgressEvent(stage: .merge, completed: 1, total: 1))
 
+        finished = true
         return PipelineResult(
             document: document,
             suggestions: allSuggestions,
@@ -471,7 +488,8 @@ public final class PipelineRunner: @unchecked Sendable {
             audioMixURL: finalMixURL,
             aecAudioURL: aecAudioURL,
             correctionJournalData: journalData,
-            voiceQuality: voiceQuality
+            voiceQuality: voiceQuality,
+            stagingDirectory: aecTempDir
         )
     }
 
@@ -735,7 +753,6 @@ public final class PipelineRunner: @unchecked Sendable {
         var docSpeakers: [TranscriptDocument.Speaker] = []
         var docWords: [TranscriptDocument.Word] = []
         var docBaselineWords: [TranscriptDocument.Word] = []
-        var docTurns: [TranscriptDocument.Turn] = []
 
         func registeredSpeakers(_ channel: ChannelAudio) -> [Int] {
             let baseline = channel.correctionStatus == .completed ? channel.gigaamWords : []
@@ -814,20 +831,13 @@ public final class PipelineRunner: @unchecked Sendable {
             }
         }
 
-        // Keep stored words untouched; order references before grouping across sources.
         let sourceBySpeaker = Dictionary(uniqueKeysWithValues: docSpeakers.map { ($0.id, $0.sourceID) })
-        let orderedWords = docWords.enumerated().sorted {
-            if $0.element.start != $1.element.start { return $0.element.start < $1.element.start }
-            let lhsSource = sourceBySpeaker[$0.element.speakerID]
-            let rhsSource = sourceBySpeaker[$1.element.speakerID]
-            if lhsSource != rhsSource { return lhsSource == .host }
-            return $0.offset < $1.offset
-        }.map(\.element)
-        docTurns = TranscriptParagraphs.groupWordIndices(orderedWords).enumerated().map { index, group in
-            let words = group.map { orderedWords[$0] }
+        let groups = TranscriptParagraphs.groupWordIndices(docWords, sourceBySpeaker: sourceBySpeaker)
+        let docTurns = groups.enumerated().map { index, group in
+            let words = group.map { docWords[$0] }
             return TranscriptDocument.Turn(
                 id: "turn_\(index + 1)", speakerID: words[0].speakerID,
-                start: words.map(\.start).min()!, end: words.map(\.end).max()!,
+                start: words[0].start, end: words.map(\.end).max()!,
                 wordIDs: words.map(\.id)
             )
         }

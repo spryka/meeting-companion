@@ -52,6 +52,73 @@ import Testing
         }
         XCTAssertEqual(try Data(contentsOf: url), before, file: file, line: line)
     }
+    @Test func turnYieldSurvivesEarlierOverlapMerge() {
+        let words: [TranscriptDocument.Word] = [
+            .init(id: "b0", speakerID: "B", start: 0, end: 5, text: "B₀"),
+            .init(id: "a0", speakerID: "A", start: 1, end: 8, text: "A₀."),
+            .init(id: "a1", speakerID: "A", start: 2, end: 3, text: "A₁"),
+            .init(id: "b1", speakerID: "B", start: 5, end: 5.5, text: "B₁"),
+            .init(id: "a2", speakerID: "A", start: 6, end: 7, text: "A₂")
+        ]
+        #expect(TranscriptParagraphs.groupWordIndices(words) == [[0, 3], [1, 2], [4]])
+    }
+
+    @Test func exactPauseBoundariesTolerateBinaryFloatingPointError() {
+        let sentenceThreshold: [TranscriptDocument.Word] = [
+            .init(id: "w0", speakerID: "A", start: 0.0, end: 0.51, text: "Первая."),
+            .init(id: "w1", speakerID: "A", start: 2.01, end: 2.5, text: "Вторая.")
+        ]
+        #expect(TranscriptParagraphs.groupWordIndices(sentenceThreshold) == [[0], [1]])
+
+        let belowSentenceThreshold: [TranscriptDocument.Word] = [
+            .init(id: "w0", speakerID: "A", start: 0.0, end: 0.51, text: "Первая."),
+            .init(id: "w1", speakerID: "A", start: 2.00, end: 2.5, text: "Вторая.")
+        ]
+        #expect(TranscriptParagraphs.groupWordIndices(belowSentenceThreshold) == [[0, 1]])
+
+        let unpunctuatedThreshold: [TranscriptDocument.Word] = [
+            .init(id: "w0", speakerID: "A", start: 0.0, end: 0.06, text: "Первая"),
+            .init(id: "w1", speakerID: "A", start: 5.06, end: 5.5, text: "Вторая")
+        ]
+        #expect(TranscriptParagraphs.groupWordIndices(unpunctuatedThreshold) == [[0], [1]])
+    }
+
+    @Test func echoCancellationModeTableAndLegacyPath() throws {
+        let root = try temporaryDirectory()
+        let fixture = try object()
+        let resultID = try #require(fixture["resultID"] as? String)
+        for mode in ["off", "auto", "on", "invalid"] {
+            for requested in [false, true] {
+                for outcome in ["disabled", "applied", "bypassed", "failed"] {
+                    var value = changing(fixture, "aec", ["mode": mode, "requested": requested, "outcome": outcome])
+                    if outcome == "applied" {
+                        value = changing(value, "sources.0.recognitionAudioPath", "raw/transcripts/\(resultID)/host_aec.wav")
+                    }
+                    if outcome == "failed" {
+                        value["warnings"] = [["code": "aec_fallback", "sourceID": "host", "message": "AEC fallback"]]
+                    }
+                    let url = try write(value, in: root)
+                    if mode != "invalid", requested == (mode != "off"), requested == (outcome != "disabled") {
+                        let document = try TranscriptDocument.load(from: url, recordingDirectory: root)
+                        let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(document)) as? [String: Any])
+                        #expect((encoded["aec"] as? [String: Any])?["mode"] as? String == mode)
+                    } else {
+                        do {
+                            _ = try TranscriptDocument.load(from: url, recordingDirectory: root)
+                            Issue.record("Accepted \(mode)/\(requested)/\(outcome)")
+                        } catch TranscriptDocument.LoadError.malformed {}
+                    }
+                }
+            }
+        }
+        let legacy = changing(changing(fixture, "aec", ["requested": true, "outcome": "applied"]),
+                              "sources.0.recognitionAudioPath", "raw/transcripts/\(resultID)/legacy-aec.wav")
+        let loaded = try TranscriptDocument.load(from: write(legacy, in: root), recordingDirectory: root)
+        #expect(loaded.aec.outcome == .applied)
+        #expect(loaded.aec.mode == nil)
+        try assertRejected(changing(fixture, "aec.mode", NSNull()))
+    }
+
     @Test func testSixSharedValidFixturesWithoutAudio() throws {
         let root = try temporaryDirectory()
         for name in ["parakeet_off", "parakeet_on", "partial_failure", "overlaps_identities", "empty_voices", "unknown_voices"] {

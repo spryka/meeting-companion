@@ -115,6 +115,9 @@ public struct TranscriptPublisher: Sendable {
 
         let transcriptsDir = try validateDirectoryContainment()
         let document = try document.includingSavedContext(in: recordingDirectory)
+        guard document.aec.mode != nil else {
+            throw TranscriptPublishError.validationFailed("Новая версия требует aec.mode")
+        }
         let targetDir = transcriptsDir.appendingPathComponent(resultID)
 
         if FileManager.default.fileExists(atPath: targetDir.path) {
@@ -151,11 +154,19 @@ public struct TranscriptPublisher: Sendable {
             try mixData.write(to: stagingMixURL, options: .atomic)
         }
 
-        // Publish AEC processed host audio if applied
-        if let aecURL = aecAudioURL, FileManager.default.fileExists(atPath: aecURL.path) {
-            let stagingAECURL = stagingDir.appendingPathComponent("host_aec.wav")
-            if link(aecURL.path, stagingAECURL.path) != 0 {
-                try FileManager.default.copyItem(at: aecURL, to: stagingAECURL)
+        let stagingAECURL = stagingDir.appendingPathComponent("host_aec.wav")
+        if document.aec.outcome == .applied {
+            guard document.sources.first(where: { $0.id == .host })?.recognitionAudioPath
+                    == "raw/transcripts/\(resultID)/host_aec.wav",
+                  let aecAudioURL, FileManager.default.isReadableFile(atPath: aecAudioURL.path) else {
+                throw TranscriptPublishError.validationFailed("Применённое AEC требует читаемый host_aec.wav")
+            }
+            do {
+                if link(aecAudioURL.path, stagingAECURL.path) != 0 {
+                    try FileManager.default.copyItem(at: aecAudioURL, to: stagingAECURL)
+                }
+            } catch {
+                throw TranscriptPublishError.validationFailed("Не удалось подготовить host_aec.wav: \(error.localizedDescription)")
             }
         }
 
@@ -194,6 +205,22 @@ public struct TranscriptPublisher: Sendable {
         try text.write(to: stagingDir.appendingPathComponent("transcript.txt"), atomically: true, encoding: .utf8)
         try beforeCommit?(stagingDir)
         try checkCancel()
+
+        if document.aec.outcome == .applied {
+            do {
+                let resource = try stagingAECURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard resource.isRegularFile == true, resource.isSymbolicLink == false,
+                      FileManager.default.isReadableFile(atPath: stagingAECURL.path) else {
+                    throw TranscriptPublishError.validationFailed("Применённое AEC требует читаемый host_aec.wav")
+                }
+                let reader = try PCMReader(stagingAECURL, block: 1)
+                guard reader.count > 0 else { throw TranscriptPublishError.validationFailed("Пустой host_aec.wav") }
+                reader.file.framePosition = Int64(reader.count - 1)
+                _ = try reader.next()
+            } catch {
+                throw TranscriptPublishError.validationFailed("Не удалось прочитать host_aec.wav: \(error.localizedDescription)")
+            }
+        }
 
         // The directory rename is the only publication commit.
         // Perform Darwin atomic no-replace rename

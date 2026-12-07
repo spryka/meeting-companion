@@ -65,7 +65,7 @@ struct MeetingCompanionCLI {
             }
             await processingService.enqueue(
                 recordingURL: stopResult.outputURL,
-                settings: ProcessingJobSettings(pipeline: .gigaamV3, echoCancellation: false),
+                settings: ProcessingJobSettings(pipeline: .gigaamV3, echoCancellationMode: options.echoCancellationMode),
                 stoppedCapture: stopResult.stoppedCapture
             )
 
@@ -117,6 +117,7 @@ struct Options {
     var microphoneDeviceID: String?
     var listMicrophones = false
     var monitorLevels = false
+    var echoCancellationMode: EchoCancellationMode = .off
 
     static func parse(_ arguments: [String]) throws -> Options {
         var outputDirectory = RecordingPaths.defaultOutputDirectory
@@ -125,6 +126,7 @@ struct Options {
         var microphoneDeviceID: String?
         var listMicrophones = false
         var monitorLevels = false
+        var echoCancellationMode: EchoCancellationMode = .off
 
         var index = 1
         while index < arguments.count {
@@ -134,6 +136,14 @@ struct Options {
                 listMicrophones = true
             case "--monitor-levels":
                 monitorLevels = true
+            case "--echo-cancel":
+                echoCancellationMode = .on
+            case "--echo-cancel-mode":
+                index += 1
+                guard index < arguments.count, let mode = EchoCancellationMode(rawValue: arguments[index]) else {
+                    throw CLIError.invalidOption("--echo-cancel-mode requires off, auto or on")
+                }
+                echoCancellationMode = mode
             case "--output-dir":
                 index += 1
                 guard index < arguments.count else {
@@ -183,7 +193,8 @@ struct Options {
             duration: duration,
             microphoneDeviceID: microphoneDeviceID,
             listMicrophones: listMicrophones,
-            monitorLevels: monitorLevels
+            monitorLevels: monitorLevels,
+            echoCancellationMode: echoCancellationMode
         )
     }
 }
@@ -240,6 +251,8 @@ private func printUsage() {
     OPTIONS:
       --duration <seconds>      Stop automatically after the given duration
       --output-dir <path>       Directory for output files (default: ~/Documents/Recordings)
+      --echo-cancel-mode <off|auto|on>  Microphone echo cancellation (default: off)
+      --echo-cancel             Alias for --echo-cancel-mode on
       --format <m4a|mp4>        Audio container format (default: m4a)
       --microphone <id>         Specific microphone device ID
       --list-microphones        List available microphone input devices and exit
