@@ -2,8 +2,9 @@ import Foundation
 import AVFoundation
 import CryptoKit
 
-public struct PipelineAudioError: Error, CustomStringConvertible, Sendable {
+public struct PipelineAudioError: LocalizedError, CustomStringConvertible, Sendable {
     public let description: String
+    public var errorDescription: String? { description }
     public init(_ text: String) { description = text }
 }
 
@@ -65,33 +66,4 @@ public func streamingSHA(_ url: URL) throws -> String {
         return true
     }) {}
     return hash.finalize().map { String(format: "%02x", $0) }.joined()
-}
-
-public struct FeedFrames: Sendable {
-    public init() {}
-    public private(set) var tail: [Float] = []
-    public private(set) var maxBuffered = 0
-    public private(set) var samples = 0
-    public private(set) var finished = false
-
-    public mutating func append(_ input: [Float], emit: ([Float]) throws -> Void) throws {
-        guard !finished else { throw PipelineAudioError("feed after EOF") }
-        samples += input.count
-        let block = tail + input
-        maxBuffered = max(maxBuffered, block.count)
-        let n = block.count / 512 * 512
-        for i in stride(from: 0, to: n, by: 512) {
-            try emit(Array(block[i..<i+512]))
-        }
-        tail = Array(block[n...])
-    }
-
-    public mutating func finish(emit: ([Float]) throws -> Void) throws {
-        guard !finished else { throw PipelineAudioError("duplicate EOF") }
-        finished = true
-        if !tail.isEmpty {
-            try emit(tail + Array(repeating: 0, count: 512 - tail.count))
-            tail = []
-        }
-    }
 }

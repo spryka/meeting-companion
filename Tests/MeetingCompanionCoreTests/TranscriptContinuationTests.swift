@@ -16,17 +16,17 @@ import MeetingCompanionCore
             edits: TranscriptEdits(resultID: document.resultID, revision: 0, overrides: overrides))
     }
 
-    @Test func insertionMarkersAndExactManualOverride() throws {
+    @Test func legacyFragmentsAndExactManualOverride() throws {
         let doc = try document()
         let before = try JSONEncoder().encode(doc)
         let exported = try text(doc)
-        #expect(exported.contains("Обсудим…"))
-        #expect(exported.contains("…релиз"))
-        let exact = "  Исправлено\r\nбез маркера  "
+        #expect(exported.contains("Обсудим"))
+        #expect(exported.contains("релиз"))
+        #expect(!exported.contains("…"))
+        let exact = "  Исправлено…\r\n…вручную...  "
         let edited = try text(doc, overrides: ["t0": .init(text: exact)])
         #expect(edited.contains(exact + "\n\n"))
-        #expect(!edited.contains("Исправлено…"))
-        #expect(edited.contains("…релиз"))
+        #expect(!edited.contains("…релиз"))
         #expect(try JSONDecoder().decode(TranscriptDocument.self, from: before).words == doc.words)
         #expect(doc.words == doc.baselineWords)
     }
@@ -41,11 +41,7 @@ import MeetingCompanionCore
         let exported = try text(doc)
         #expect(exported.contains(ending))
         #expect(!exported.contains(ending + "…"))
-        if ending.hasSuffix("…") || ending.hasSuffix("...") {
-            #expect(exported.contains("…релиз"))
-        } else {
-            #expect(!exported.contains("…релиз"))
-        }
+        #expect(!exported.contains("…релиз"))
     }
 
     @Test func ambiguousOldTurnDoesNotAcquireMarkers() throws {
@@ -85,7 +81,7 @@ import MeetingCompanionCore
         #expect(try !text(doc).contains("…"))
     }
 
-    @Test func sameSourceOtherVoiceAlsoInterrupts() throws {
+    @Test func sameSourceOtherVoiceDoesNotAddMarkers() throws {
         let doc = try document { json in
             var speakers = json["speakers"] as! [[String: Any]]
             speakers[1]["displayNumber"] = 3
@@ -97,7 +93,6 @@ import MeetingCompanionCore
             turns[1]["speakerID"] = "spk_h2"
             json["words"] = words; json["baselineWords"] = words; json["turns"] = turns
         }
-        #expect(try text(doc).contains("Обсудим…"))
-        #expect(try text(doc).contains("…релиз"))
+        #expect(try !text(doc).contains("…"))
     }
 }

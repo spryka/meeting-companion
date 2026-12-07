@@ -12,7 +12,7 @@ private struct LearningWorker: TranscriptionRunnerProtocol, VoiceEmbeddingRunner
         prepare: Bool, availability: Bool, pipeline: RecognitionPipeline, onOutput: (@Sendable (String) -> Void)?
     ) async throws -> (output: String, succeeded: Bool) { throw TranscriptEditsError.notImplemented }
 
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
              onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         throw TranscriptEditsError.notImplemented
     }
@@ -317,7 +317,7 @@ private struct LearningWorker: TranscriptionRunnerProtocol, VoiceEmbeddingRunner
         if timing == .queuedExtraction || timing == .reconciledWhileQueued || timing == .libraryChangedWhileQueued {
             let updates = await processing.observe()
             var iterator = updates.makeAsyncIterator()
-            let blocker = Task { await processing.enqueue(recordingURL: recordings[0], settings: .init(pipeline: .gigaamV3, echoCancellation: false)) }
+            let blocker = Task { await processing.enqueue(recordingURL: recordings[0], settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off)) }
             while let update = await iterator.next() {
                 if case .snapshot(let snapshot) = update, !snapshot.admitting.isEmpty { break }
             }
@@ -1147,7 +1147,7 @@ private struct LearningWorker: TranscriptionRunnerProtocol, VoiceEmbeddingRunner
             func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline, onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) {
                 throw TranscriptEditsError.notImplemented
             }
-            func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool, onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
+            func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode, onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
                 throw TranscriptEditsError.notImplemented
             }
             func exportMixedAudio(from inputs: [URL], to output: URL) async throws {

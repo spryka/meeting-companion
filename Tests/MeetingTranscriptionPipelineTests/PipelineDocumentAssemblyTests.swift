@@ -35,7 +35,7 @@ struct PipelineDocumentAssemblyTests {
         )
     }
 
-    @Test func insertionSplitsHostBeforeSortingTurns() throws {
+    @Test func insertionInsidePhrasePreservesHostTurn() throws {
         let host = [
             PipelineWord(start: 10, end: 11, text: "начало", speaker: 1),
             PipelineWord(start: 12, end: 12.5, text: "продолжение", speaker: 1)
@@ -45,8 +45,8 @@ struct PipelineDocumentAssemblyTests {
             channel(.host, final: host, baseline: host),
             channel(.remote, final: remote, baseline: remote)
         ])
-        #expect(document.turns.map(\.wordIDs) == [["w_h_1"], ["w_r_1"], ["w_h_2"]])
-        #expect(document.turns.map(\.speakerID) == ["spk_h1", "spk_r1", "spk_h1"])
+        #expect(document.turns.map(\.wordIDs) == [["w_h_1", "w_h_2"], ["w_r_1"]])
+        #expect(document.turns.map(\.speakerID) == ["spk_h1", "spk_r1"])
         #expect(document.words.map(\.text) == (host + remote).map(\.text))
         #expect(document.baselineWords.map(\.text) == (host + remote).map(\.text))
         #expect(Set(document.turns.flatMap(\.wordIDs)) == Set(document.words.map(\.id)))
@@ -56,7 +56,7 @@ struct PipelineDocumentAssemblyTests {
     @Test(arguments: [1.49, 1.5, 2.5])
     func paragraphPauseThreshold(gap: Double) throws {
         let words = [
-            PipelineWord(start: 0, end: 1, text: "до", speaker: 1),
+            PipelineWord(start: 0, end: 1, text: "до.", speaker: 1),
             PipelineWord(start: 1 + gap, end: 2 + gap, text: "после", speaker: 1)
         ]
         let document = try assemble([channel(.host, final: words, baseline: words)])
@@ -79,7 +79,7 @@ struct PipelineDocumentAssemblyTests {
         #expect(document.turns.map(\.speakerID) == ["spk_h2", "spk_h1", "spk_r1"])
     }
 
-    @Test func overlappingWordsKeepFullIntervalsAndChronologicalFragments() throws {
+    @Test func overlappingWordsKeepFullIntervalsAndWholePhrases() throws {
         let host = [
             PipelineWord(start: 10, end: 13, text: "длинное", speaker: 1),
             PipelineWord(start: 12, end: 12.5, text: "короткое", speaker: 1),
@@ -90,9 +90,9 @@ struct PipelineDocumentAssemblyTests {
             channel(.host, final: host, baseline: host),
             channel(.remote, final: remote, baseline: remote)
         ])
-        #expect(document.turns.map(\.wordIDs) == [["w_h_1", "w_h_2"], ["w_r_1"], ["w_h_3"]])
-        #expect(document.turns.map(\.start) == [10, 12.7, 13])
-        #expect(document.turns.map(\.end) == [13, 13.5, 14])
+        #expect(document.turns.map(\.wordIDs) == [["w_h_1", "w_h_2", "w_h_3"], ["w_r_1"]])
+        #expect(document.turns.map(\.start) == [10, 12.7])
+        #expect(document.turns.map(\.end) == [14, 13.5])
         let roundtrip = try JSONDecoder().decode(TranscriptDocument.self, from: encoded(document))
         #expect(roundtrip.words == document.words)
         #expect(roundtrip.baselineWords == document.baselineWords)
@@ -110,20 +110,20 @@ struct PipelineDocumentAssemblyTests {
     }
 
     @Test func durationLimitAndIndivisibleWord() throws {
-        let words = [
-            PipelineWord(start: 0, end: 29, text: "до", speaker: 1),
-            PipelineWord(start: 29, end: 30, text: "ровно", speaker: 1),
-            PipelineWord(start: 30, end: 31, text: "после", speaker: 1),
-            PipelineWord(start: 31, end: 65, text: "неделимое", speaker: 1)
-        ]
+        let words = (0..<41).map { PipelineWord(start: Double($0), end: Double($0 + 1), text: "слово", speaker: 1) }
         let document = try assemble([channel(.host, final: words, baseline: words)])
-        #expect(document.turns.map(\.wordIDs) == [["w_h_1", "w_h_2"], ["w_h_3"], ["w_h_4"]])
-        #expect(document.turns.map(\.end) == [30, 31, 65])
+        #expect(document.turns.map(\.start) == [0, 40])
+        #expect(document.turns.map(\.end) == [40, 41])
+        #expect(document.turns.map { $0.wordIDs.count } == [40, 1])
+        let long = [PipelineWord(start: 0, end: 45, text: "неделимое", speaker: 1)]
+        let indivisible = try assemble([channel(.host, final: long, baseline: long)])
+        #expect(indivisible.turns.map(\.end) == [45])
+        #expect(indivisible.turns.map(\.wordIDs) == [["w_h_1"]])
     }
 
-    @Test func publishedInsertionRetainsExactChronologicalWordOrder() throws {
-        let host = [PipelineWord(start: 0, end: 1, text: "начало", speaker: 2),
-                    PipelineWord(start: 2, end: 3, text: "продолжение", speaker: 2)]
+    @Test func publishedInsertionBetweenSentencesKeepsChronologicalTurnOrder() throws {
+        let host = [PipelineWord(start: 0, end: 1, text: "начало.", speaker: 2),
+                    PipelineWord(start: 2, end: 3, text: "продолжение.", speaker: 2)]
         let remote = [PipelineWord(start: 1, end: 2, text: "вставка", speaker: 2)]
         let document = try assemble([channel(.host, final: host, baseline: host),
                                      channel(.remote, final: remote, baseline: remote)])
@@ -148,8 +148,10 @@ struct PipelineDocumentAssemblyTests {
         let document = try assemble([channel(.host, final: host, baseline: host),
                                      channel(.remote, final: remote, baseline: remote)])
         let expectedIDs = (1...20).flatMap { ["w_h_\($0)", "w_r_\($0)"] }
-        #expect(document.turns.flatMap(\.wordIDs) == expectedIDs)
-        #expect(document.turns.count == 40)
+        let groupedIDs = document.turns.flatMap(\.wordIDs)
+        #expect(Set(groupedIDs) == Set(expectedIDs) && groupedIDs.count == expectedIDs.count)
+        #expect(document.turns.map(\.speakerID) == ["spk_h1", "spk_r1", "spk_h2", "spk_r2"])
+        #expect(document.turns.map(\.start) == [0, 0.5, 1, 1.5])
         #expect(document.words.map(\.text) == (host + remote).map(\.text))
         #expect(document.words.map(\.start) == (host + remote).map(\.start))
         #expect(document.words.map(\.end) == (host + remote).map(\.end))

@@ -212,13 +212,13 @@ public enum Transcription {
     public static func run(
         recording: URL,
         pipeline: RecognitionPipeline = .gigaamV3,
-        echoCancellation: Bool = false,
+        echoCancellationMode: EchoCancellationMode = .off,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)? = nil
     ) async throws -> URL {
         try await Task.detached { try RecordingPaths.requireStandardLayout(recording) }.value
         let process = try makeProcess(arguments: ["--recording", "--offline"] +
             ["--pipeline", pipeline.rawValue] +
-            (echoCancellation ? ["--echo-cancel"] : []) + [recording.path])
+            ["--echo-cancel-mode", echoCancellationMode.rawValue] + [recording.path])
         let runner = SubprocessRunner(process: process)
 
         return try await withTaskCancellationHandler {

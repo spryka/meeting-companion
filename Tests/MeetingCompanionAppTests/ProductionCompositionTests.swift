@@ -45,7 +45,7 @@ private actor Capsule24Runner: TranscriptionRunnerProtocol {
     var waiting: Bool { continuation != nil }
     func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         progress = onProgress
         try await withCheckedThrowingContinuation { continuation = $0 }
@@ -229,7 +229,7 @@ private actor Capsule28OpenGate {
             }
         }
         try manager.removeItem(at: failed)
-        _ = await svc.enqueue(recordingURL: failed, settings: .init(pipeline: .gigaamV3, echoCancellation: false),
+        _ = await svc.enqueue(recordingURL: failed, settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off),
                               stoppedCapture: SyntheticSavedCapture(outputURL: failed, fileSize: 0))
         try await settle { finished.withLock { $0 } }
         #expect(saved.withLock { $0.isEmpty })
@@ -240,7 +240,7 @@ private actor Capsule28OpenGate {
         let blockedFolder = blocked.deletingLastPathComponent()
         let blockedLock = TranscriptEditsRepository(recordingDirectory: blockedFolder).lockURL()
         try manager.createDirectory(at: blockedLock, withIntermediateDirectories: false)
-        _ = await svc.enqueue(recordingURL: new, settings: .init(pipeline: .gigaamV3, echoCancellation: false),
+        _ = await svc.enqueue(recordingURL: new, settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off),
                               stoppedCapture: SyntheticSavedCapture(outputURL: new))
         try await settle("Не удалена просроченная встреча") { !FileManager.default.fileExists(atPath: old.deletingLastPathComponent().path) }
         try await settle("Не удалены исходники") { !model.retentionRunning && !manager.fileExists(atPath: recent.path) }
@@ -263,7 +263,7 @@ private actor Capsule28OpenGate {
     }
 
     @Test func queuedProgressPresentationReportsWaiting() {
-        let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/queued/queued.m4a"), settings: .init(pipeline: .gigaamV3Parakeet, echoCancellation: true))
+        let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/queued/queued.m4a"), settings: .init(pipeline: .gigaamV3Parakeet, echoCancellationMode: .on))
         let snapshot = ProcessingProgressSnapshot(job: job)
         let details = ProcessingDetailsView(snapshot: snapshot, entry: RecordingEntry.load(recording: job.recordingURL), retry: {})
         #expect(snapshot.countText == "В очереди · 6 этапов")
@@ -290,7 +290,7 @@ private actor Capsule28OpenGate {
         let initial = try #require(model.showTranscript(url))
         #expect(await model.loadWorkspace(initial))
         #expect(model.workspace.current?.legacyText == "Synthetic previous committed text")
-        _ = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
+        _ = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off))
         try await settle { await runner.waiting }
         await runner.emit(.init(stage: .gigaam, channel: "host", completed: 1, total: 3))
         await runner.finish(failed: true)
@@ -463,10 +463,10 @@ private actor Capsule28OpenGate {
             try await settle { model.transcriptionJobs == 0 }
             return
         }
-        let job = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3Parakeet, echoCancellation: true))
+        let job = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3Parakeet, echoCancellationMode: .on))
         try await settle { await runner.waiting && model.capsuleProgress?.jobID == job.id && panel.isVisible }
         model.selectedHistoryURL = other
-        model.echoCancellation = false
+        model.echoCancellationMode = .off
         await runner.emit(.init(stage: .gigaam, channel: "remote", completed: 52, total: 153))
         try await settle { model.capsuleProgress?.local?.completed == 52 }
         #expect(model.selectedHistoryURL == other && model.capsuleProgress?.route.count == 6)
@@ -516,7 +516,7 @@ private actor Capsule28OpenGate {
         await runner.finish()
         try await settle { model.transcriptionJobs == 0 && model.capsuleProgress?.terminal == true }
 
-        let retry = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
+        let retry = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off))
         try await settle { await runner.waiting && model.capsuleProgress?.jobID == retry.id }
         #expect(retry.id != job.id && model.showsProcessingCapsule)
         await runner.finish()
@@ -605,7 +605,7 @@ private actor Capsule28OpenGate {
         #expect(model.isResettingCache && model.diagnosticRunning && model.preventsTermination)
         var pending: Task<ProcessingJob, Never>?
         if scenario == "pending" || scenario == "running" {
-            pending = Task { await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false)) }
+            pending = Task { await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off)) }
             try await settle { await admission.waiting && model.isAdmittingProcessing }
             if scenario == "running" {
                 await admission.open()
@@ -957,7 +957,7 @@ private actor Capsule28OpenGate {
 
     @Test func capsule24NativeProgressUsesCurrentStageWithoutOptionalSteps() throws {
         let job = ProcessingJob(recordingURL: URL(fileURLWithPath: "/synthetic/progress.m4a"),
-                                settings: .init(pipeline: .gigaamV3, echoCancellation: false))
+                                settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off))
         func fraction(for progress: TranscriptionProgress) -> Double? {
             var snapshot = ProcessingProgressSnapshot(job: job)
             snapshot.receive(progress, jobID: job.id)
@@ -1118,7 +1118,7 @@ private struct Runner: TranscriptionRunnerProtocol {
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) {
         try await Task.sleep(for: .seconds(30)); return ("checked", true)
     }
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         try await Task.sleep(for: .seconds(30)); return recording
     }
@@ -1145,7 +1145,7 @@ private actor DiagnosticRunner: TranscriptionRunnerProtocol {
         await withCheckedContinuation { continuation = $0 }
         return response
     }
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL { recording }
 }
 private struct Capture: AudioCaptureControllerProtocol {
@@ -1162,7 +1162,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
     func emit(_ value: TranscriptionProgress) { progress?(value) }
     func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         progress = onProgress
         defer { progress = nil }
@@ -1406,7 +1406,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         await model.history.synchronize()
         for _ in 0..<500 { if model.isAttached { break }; try await Task.sleep(for: .milliseconds(1)) }
         for _ in 0..<2 { // ordinary enqueue and subsequent retry use the same production snapshots
-            let job = await processing.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
+            let job = await processing.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off))
             for _ in 0..<500 { if await runner.started { break }; try await Task.sleep(for: .milliseconds(1)) }
             let progress = TranscriptionProgress(stage: .gigaam, completed: 1, total: 3)
             await runner.emit(progress)
@@ -1495,7 +1495,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         editor.confirmGroupAssignment(confirmation: replacement)
         #expect(editor.rows.first { $0.id == "turn_1" }?.name == "Новое имя")
     }
-    @Test(arguments: ["one", "remaining"])
+    @Test(arguments: ["one", "group"])
     func solSpeakerRecheckNeverCommits(scope: String) async throws {
         let root = try fixtureRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1509,7 +1509,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         editor.onSaved = { saved += 1 }
         editor.openSpeakerAssignment(for: "turn_1")
         editor.updateDraftName("Новое имя")
-        if scope == "remaining" { editor.selectDraftScope(.allVoiceGroup) }
+        if scope == "group" { editor.selectDraftScope(.allVoiceGroup) }
         editor.saveSpeakerAssignment()
         let first = try #require(editor.activeDraft?.pendingConfirmation)
         editor.saveSpeakerAssignment() // historical preview-only entry point; normal UI now recomputes live
@@ -1669,7 +1669,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         try sources(in: jobRoot)
         let jobURL = jobRoot.appendingPathComponent("meeting.m4a")
         _ = repository.put(RecordingEntry.load(recording: jobURL))
-        let job = await processing.enqueue(recordingURL: jobURL, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
+        let job = await processing.enqueue(recordingURL: jobURL, settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off))
         let model = isolatedRecorderModel(sessionService: captureService, processingService: processing, historyRepository: repository, defaults: defaults, startBackgroundServices: false)
         let url = root.appendingPathComponent("meeting.m4a")
         let editor = try await model.workspace.open(recordingURL: url, title: "Current")
@@ -2103,7 +2103,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         #expect(model.diagnosticStatusText == "Проверка моделей…")
         #expect(model.diagnosticSummary?.contains("weights.fp16.safetensors") == true)
         let job = await service.enqueue(recordingURL: root.appendingPathComponent("meeting.m4a"),
-            settings: .init(pipeline: .gigaamV3, echoCancellation: false))
+            settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off))
         for _ in 0..<100 { await Task.yield() }
         #expect(model.diagnosticReport.contains("weights.fp16.safetensors"), "Busy snapshots must not overwrite worker output")
         await service.cancel(jobID: job.id)
@@ -2355,15 +2355,15 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         defer { manager.closeCurrent() }
         let recording = root.appendingPathComponent("meeting.m4a")
         var editor = try await manager.open(recordingURL: recording, title: "Synthetic interruption")
-        #expect(editor.rows.map(\.text) == ["Обсудим…", "Да", "…релиз"])
+        #expect(editor.rows.map(\.text) == ["Обсудим", "Да", "релиз"])
         #expect(try Data(contentsOf: resultURL) == original)
         editor.openTextEditing(for: "t0")
         #expect(editor.activeTextDraft?.text == "Обсудим")
         editor.cancelTextDraft()
-        #expect(editor.rows.first?.text == "Обсудим…")
+        #expect(editor.rows.first?.text == "Обсудим")
         editor.openTextEditing(for: "t0")
         editor.saveTextEditing()
-        #expect(editor.rows.first?.text == "Обсудим…")
+        #expect(editor.rows.first?.text == "Обсудим")
         let repository = try #require(editor.state.session?.editsRepository)
         #expect(try repository.loadEdits(resultID: "res_chronological").overrides["t0"]?.text == nil)
         #expect(!repository.canUndo(resultID: "res_chronological"))
@@ -2375,11 +2375,12 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         var copied = ""
         editor.copySavedText { copied = $0; return true }
         #expect(copied.contains(exact + "\n\n"))
-        #expect(copied.contains("…релиз"))
+        #expect(copied.contains("\nрелиз\n"))
+        #expect(!copied.contains("…"))
         _ = try repository.undo(resultID: "res_chronological")
         manager.closeCurrent()
         editor = try await manager.open(recordingURL: recording, title: "Synthetic interruption")
-        #expect(editor.rows.first?.text == "Обсудим…")
+        #expect(editor.rows.first?.text == "Обсудим")
         editor.openTextEditing(for: "t0")
         #expect(editor.activeTextDraft?.text == "Обсудим")
         editor.updateDraftText(exact); editor.saveTextEditing()
@@ -2414,24 +2415,27 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         for _ in 0..<500 where editor.playbackState != .ready { try await Task.sleep(for: .milliseconds(1)) }
         #expect(editor.playbackState == .ready)
         editor.togglePlayback(); transport.releaseBuffer()
-        for (time, expected) in [(10.5, ["t0"]), (11.0, ["t1"]), (11.5, []), (12.2, ["t2"])] {
+        transport.onEvent?(.position(10.5))
+        let followRequest = editor.follow.request
+        for (time, expected) in [(10.5, ["t0"]), (11.0, ["t0", "t1"]), (11.5, ["t0"]), (12.2, ["t2"])] {
             transport.onEvent?(.position(time))
             #expect(editor.activeTurnIDs == expected)
             if let id = expected.first { #expect(editor.follow.targetID == id) }
+            if time < 12 { #expect(editor.follow.request == followRequest) }
         }
         editor.userScrollPhaseChanged(.interacting)
         #expect(!editor.follow.isFollowing)
         transport.onEvent?(.position(11))
-        #expect(editor.activeTurnIDs == ["t1"])
+        #expect(editor.activeTurnIDs == ["t0", "t1"])
         editor.returnToPlayback()
-        #expect(editor.follow.isFollowing && editor.follow.targetID == "t1")
+        #expect(editor.follow.isFollowing && editor.follow.targetID == "t0")
         editor.openTextEditing(for: "t1")
         #expect(!editor.follow.isFollowing)
         editor.cancelTextDraft()
         await editor.seekPlayback(to: 10.5)
         #expect(editor.activeTurnIDs == ["t0"])
         await editor.seekPlayback(to: 11.6)
-        #expect(editor.activeTurnIDs.isEmpty)
+        #expect(editor.activeTurnIDs == ["t0"])
         #expect(try Data(contentsOf: resultURL) == data)
     }
 
@@ -2463,9 +2467,9 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         for _ in 0..<500 where editor.playbackState != .ready { try await Task.sleep(for: .milliseconds(1)) }
         #expect(editor.playbackState == .ready)
         await editor.seekPlayback(to: 11)
-        #expect(editor.activeTurnIDs == ["t1"])
+        #expect(editor.activeTurnIDs == ["t0", "t1"])
         await editor.seekPlayback(to: 11.6)
-        #expect(editor.activeTurnIDs.isEmpty)
+        #expect(editor.activeTurnIDs == ["t0"])
         await editor.seekPlayback(to: 10.5)
         #expect(editor.activeTurnIDs == ["t0"])
         #expect(try Data(contentsOf: result.appendingPathComponent("result.json")) == documentBytes)
@@ -2639,7 +2643,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
             try sources(in: owned, stem: name)
             let url = owned.appendingPathComponent(name + ".m4a")
             try repo.putThrowing(RecordingEntry(recording: url, date: Date(), title: name, phase: .failed))
-            jobs.append(await processing.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false)))
+            jobs.append(await processing.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off)))
         }
         let model = isolatedRecorderModel(sessionService: RecordingSessionService(historyRepo: repo), processingService: processing,
             historyRepository: repo, defaults: defaults, startBackgroundServices: false)
@@ -2726,12 +2730,12 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
         editor.updateDraftText("Manual correction")
         let service = ProcessingService(transcriptionRunner: Runner(), audioExporter: Exporter(), historyRepository: repo,
             retryAdmission: { _ in await editor.resolveForRetry() })
-        let blocked = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
+        let blocked = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off))
         #expect(await service.totalJobCount == 0)
         #expect(!state.isClosed && editor.hasUnsavedChanges)
         if choice == "save" { editor.saveTextEditing() }
         if choice == "discard" { editor.cancelTextDraft() }
-        let job = choice == "cancel" ? blocked : await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellation: false))
+        let job = choice == "cancel" ? blocked : await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3, echoCancellationMode: .off))
         let editsURL = root.appendingPathComponent("raw/transcripts/res_valid_parakeet_off/edits.json")
         if choice == "cancel" {
             #expect(!state.isClosed)
@@ -2991,7 +2995,7 @@ private actor HeldPresentationRunner: TranscriptionRunnerProtocol {
                 guard present else { throw TranscriptEditsError.notImplemented }
             }
 
-            func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+            func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
                      onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
                 throw TranscriptEditsError.notImplemented
             }
@@ -3071,7 +3075,7 @@ private struct CompositionVoiceASRRunner: TranscriptionRunnerProtocol {
     let publish: @Sendable () async throws -> URL
     func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("ok", true) }
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         onProgress?(.init(stage: .diarization, channel: "host", completed: 0, total: 0, state: .completed))
         onProgress?(.init(stage: .diarization, channel: "remote", completed: 0, total: 0, state: .completed))

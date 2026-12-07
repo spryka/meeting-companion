@@ -23,7 +23,9 @@ import Testing
         defer { try? FileManager.default.removeItem(at: root) }
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Fixtures/transcript-document/valid_empty_voices.json")
-        let document = try JSONDecoder().decode(TranscriptDocument.self, from: Data(contentsOf: fixture))
+        var payload = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as? [String: Any])
+        payload["aec"] = ["mode": "off", "requested": false, "outcome": "disabled"]
+        let document = try JSONDecoder().decode(TranscriptDocument.self, from: JSONSerialization.data(withJSONObject: payload))
         let source = try #require(document.sources.first)
         let quality = VoiceAudioQuality(resultID: invalid ? "wrong-result" : document.resultID, producer: "test",
             sources: [.init(id: source.id, recognitionAudioPath: source.recognitionAudioPath,

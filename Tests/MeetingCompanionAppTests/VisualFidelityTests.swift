@@ -27,7 +27,7 @@ private final class SyntheticAudioCapture: AudioCaptureControllerProtocol, @unch
 private struct SyntheticRunner: TranscriptionRunnerProtocol, VoiceEmbeddingRunnerProtocol {
     func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL { recording.appendingPathExtension("txt") }
     func checkOrPrepareVoiceModel(prepare: Bool) async throws {}
     func extractVoiceEmbeddings(_ request: VoiceEmbeddingProtocol.Request, recordingDirectory: URL) async throws -> VoiceEmbeddingProtocol.Response {
@@ -450,6 +450,7 @@ private final class SyntheticLevels: AudioLevelMonitoring, @unchecked Sendable {
         editor.updateVoiceName("Анна")
         editor.setVoiceReplaceManual(true)
         try await capture("overwrite-preview", width: 1024)
+        try await capture("overwrite-preview-dark", width: 1024, dark: true)
         let editsFile = fixture.result.appendingPathComponent("edits.json")
         var changedBytes = try Data(contentsOf: editsFile)
         changedBytes.append(0x20)
@@ -582,7 +583,7 @@ private final class SyntheticLevels: AudioLevelMonitoring, @unchecked Sendable {
             }
             let pipeline = preset ?? (parakeet ? .gigaamV3Parakeet : .gigaamV3)
             _ = await service.enqueue(recordingURL: url, settings: .init(
-                pipeline: pipeline, echoCancellation: aec,
+                pipeline: pipeline, echoCancellationMode: aec ? .on : .off,
                 voiceMatchPolicy: voices ? RecorderViewModel.defaultVoiceMatchPolicy : nil
             ))
             for _ in 0..<500 { if await runner.waiting { break }; try await Task.sleep(for: .milliseconds(5)) }
@@ -644,7 +645,7 @@ private final class SyntheticLevels: AudioLevelMonitoring, @unchecked Sendable {
                     await runner.finish(failed: true)
                     try await settle { model.capsuleProgress?.failure != nil }
                 } else if state == "success" {
-                    _ = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3Parakeet, echoCancellation: true))
+                    _ = await service.enqueue(recordingURL: url, settings: .init(pipeline: .gigaamV3Parakeet, echoCancellationMode: .on))
                     for _ in 0..<500 { if await runner.waiting { break }; try await Task.sleep(for: .milliseconds(5)) }
                     for stage: TranscriptionProgress.Stage in [.echo, .diarization, .speakers, .correction] {
                         for source in (stage == .echo ? ["host"] : ["host", "remote"]) { await runner.emit(.init(stage: stage, channel: source, completed: 0, total: 0, state: .completed)) }
@@ -1169,15 +1170,6 @@ private final class SyntheticLevels: AudioLevelMonitoring, @unchecked Sendable {
         #expect(ODColors.border != ODColors.accent)
     }
 
-    // MARK: - Row 9: Speaker Assignment
-    @Test func speakerAssignmentScopes() {
-        enum SpeakerScope: String, CaseIterable {
-            case turnOnly = "Только эта реплика"
-            case remainingVoice = "Все следующие реплики этого голоса"
-        }
-        #expect(SpeakerScope.allCases.count == 2)
-    }
-
     // MARK: - Row 10: Player & Waveform
     @Test func playerControlsAndWaveform() {
         let wf = TranscriptWaveform(samples: [])
@@ -1279,7 +1271,7 @@ private actor ProgressNativeRunner: TranscriptionRunnerProtocol {
     var waiting: Bool { continuation != nil }
     func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         progress = onProgress
         try await withCheckedThrowingContinuation { continuation = $0 }

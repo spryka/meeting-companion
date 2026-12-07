@@ -10,7 +10,7 @@ import MeetingCompanionApplication
 private struct TrashUIRunner: TranscriptionRunnerProtocol {
     func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL { throw CocoaError(.userCancelled) }
 }
 private struct TrashUIExporter: AudioExporterProtocol {

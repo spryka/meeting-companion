@@ -198,7 +198,7 @@ struct SpeakerReviewView: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     HStack { fragmentButton(other); Spacer(); contextLink(other) }
                                     Button {
-                                        model.selectVoice(group.id, anchorTurnID: other.id, scope: .single)
+                                        model.selectVoice(group.id, anchorTurnID: other.id)
                                     } label: {
                                         Text(other.text).font(.system(size: 14)).multilineTextAlignment(.leading)
                                             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -509,11 +509,6 @@ struct SpeakerReviewView: View {
                     .fixedSize()
                 }
                 if !draft.inputName.allSatisfy(\.isWhitespace) || draft.isDirty {
-                    Picker("Область", selection: Binding(get: { model.voiceDraft?.scope ?? .group }, set: model.setVoiceScope)) {
-                        Text("Только эта реплика").tag(TranscriptNameAssignmentScope.single)
-                        Text("Эта и следующие").tag(TranscriptNameAssignmentScope.remaining)
-                        Text("Вся группа").tag(TranscriptNameAssignmentScope.group)
-                    }.disabled(model.voiceRequiresReopen)
                     if let preview = draft.preview, preview.confirmedName != nil {
                         let protected = preview.replacedTurnIDs.count
                         if protected > 0 && draft.scope != .single {
@@ -532,13 +527,37 @@ struct SpeakerReviewView: View {
                             }.font(.system(size: 12))
                         }
                     }
-                    if model.canConfirmVoice {
-                        Button("Применить") {
+                    HStack(spacing: 0) {
+                        Button(draft.scope == .single ? "Назначить этой реплике" : "Назначить всей группе") {
                             closeSuggestions()
                             model.confirmVoiceAssignment(draft)
                         }
-                            .buttonStyle(ODButtonStyle(primary: true))
+                        .disabled(!model.canConfirmVoice)
+
+                        Rectangle()
+                            .fill(ODColors.primaryButtonForeground.opacity(0.35))
+                            .frame(width: 1)
+                            .accessibilityHidden(true)
+
+                        Menu {
+                            Picker("Область назначения", selection: Binding(
+                                get: { draft.scope }, set: model.setVoiceScope
+                            )) {
+                                Text("Вся группа").tag(TranscriptNameAssignmentScope.group)
+                                Text("Только эта реплика").tag(TranscriptNameAssignmentScope.single)
+                            }
+                            .pickerStyle(.inline)
+                        } label: {
+                            Image(systemName: "chevron.down")
+                        }
+                        .menuStyle(.button)
+                        .menuIndicator(.hidden)
+                        .accessibilityLabel("Область назначения")
                     }
+                    .buttonStyle(ODButtonStyle(primary: true, cornerRadius: 0))
+                    .fixedSize()
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .disabled(model.voiceRequiresReopen)
                 }
                 if model.isVoiceDraftDirty || model.error != nil {
                     Button("Отменить правку") {

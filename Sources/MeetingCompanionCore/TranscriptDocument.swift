@@ -99,10 +99,19 @@ public struct TranscriptDocument: Codable, Sendable {
     public struct AEC: Codable, Sendable {
         public let requested: Bool
         public let outcome: AECOutcome
+        public let mode: EchoCancellationMode?
 
-        public init(requested: Bool, outcome: AECOutcome) {
+        public init(requested: Bool, outcome: AECOutcome, mode: EchoCancellationMode? = nil) {
             self.requested = requested
             self.outcome = outcome
+            self.mode = mode ?? (requested ? .on : .off)
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            requested = try c.decode(Bool.self, forKey: .requested)
+            outcome = try c.decode(AECOutcome.self, forKey: .outcome)
+            mode = c.contains(.mode) ? try c.decode(EchoCancellationMode.self, forKey: .mode) : nil
         }
     }
     public struct Playback: Codable, Sendable {
@@ -491,6 +500,9 @@ public struct TranscriptDocument: Codable, Sendable {
         }
         guard aec.requested == (aec.outcome != .disabled) else {
             throw LoadError.malformed("AEC requested не соответствует outcome")
+        }
+        if let mode = aec.mode, aec.requested != (mode != .off) {
+            throw LoadError.malformed("AEC mode не соответствует requested")
         }
         if aec.outcome == .failed && !warnings.contains(where: { $0.sourceID == .host || $0.sourceID == nil }) {
             throw LoadError.malformed("сбой AEC требует предупреждение")

@@ -48,19 +48,6 @@ public struct RecordingProblem: Codable, Equatable, Identifiable, Sendable {
         self.message = message
         self.isError = isError
     }
-
-    public var advice: String {
-        switch stage {
-        case .capture, .recovery:
-            return "Проверьте исходное аудио. Повторное распознавание не восстановит отсутствующую речь."
-        case .saving:
-            return "Исходники остаются в raw/. Повторите обработку для сборки общего аудио."
-        case .transcription:
-            return "Проверьте модели и журнал обработки, затем повторите обработку."
-        case .context:
-            return "Календарный контекст недоступен. Аудио и текст можно использовать отдельно."
-        }
-    }
 }
 
 public struct RecordingCapabilities: Equatable, Sendable {

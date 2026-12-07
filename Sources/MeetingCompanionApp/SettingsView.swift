@@ -158,12 +158,13 @@ struct RecorderSettingsView: View {
 
             }
             ODSettingsGroup {
-                ODSettingsToggle("Эхоподавление микрофона", hint: "При разговоре через динамики. С наушниками лучше выключить.", isOn: $model.echoCancellation)
-                    .disabled(model.isRecording || model.isBusy || model.transcriptionJobs > 0)
+                ODSettingsPicker(title: "Эхоподавление микрофона", selection: $model.echoCancellationMode,
+                    options: [("Выкл", .off), ("Авто", .auto), ("Вкл", .on)])
+                    .disabled(!model.canChangeEchoCancellationMode)
             } header: {
                 Text("Обработка после записи")
             } footer: {
-                Text("Перед распознаванием обрабатывается копия микрофона. Возможна потеря частей слов; исходное аудио сохраняется.")
+                Text("«Авто» обрабатывает участки с обнаруженным эхом, «Вкл» — всю дорожку микрофона. При перебивании эхоподавление может приглушить начало вашей речи. Исходная запись сохраняется.")
             }
             ODSettingsGroup("Сохранение") {
                 HStack(spacing: 20) {

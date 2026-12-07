@@ -22,6 +22,14 @@ public enum TranscriptExportError: LocalizedError, Equatable, Sendable {
 }
 
 public struct TranscriptExportFormatter: Sendable {
+    private struct SpeakerHeader: Equatable {
+        let speakerID: String
+        let hasSavedName: Bool
+        let name: String
+        let personID: UUID?
+        let origin: String?
+    }
+
     public init() {}
 
     public static func formatTimestamp(seconds: Double) -> String {
@@ -147,22 +155,22 @@ public struct TranscriptExportFormatter: Sendable {
         let speakers = Dictionary(uniqueKeysWithValues: document.speakers.map { ($0.id, $0) })
 
         var turnBlocks: [String] = []
+        var previous: (header: SpeakerHeader, end: Double)?
         for turn in document.turns {
-            let timestamp = Self.formatTimestamp(seconds: turn.start)
-            let speaker = speakers[turn.speakerID]
-            let displayNumber = speaker?.displayNumber ?? 1
-
-            let speakerName: String
-            if let overrideName = edits.overrides[turn.id]?.displayName,
-               !overrideName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                speakerName = overrideName
-            } else {
-                speakerName = "Speaker \(displayNumber)"
-            }
-
+            let override = edits.overrides[turn.id]
+            let displayNumber = speakers[turn.speakerID]?.displayNumber ?? 1
+            let speakerName = override?.displayName ?? "Speaker \(displayNumber)"
+            let header = SpeakerHeader(speakerID: turn.speakerID, hasSavedName: override?.displayName != nil,
+                                       name: speakerName.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       personID: override?.assignment?.personID, origin: override?.assignment?.origin)
             let turnText = presentation.readingText[turn.id] ?? ""
-
-            turnBlocks.append("[\(timestamp)] \(speakerName):\n\(turnText)")
+            if let previous, previous.header == header, TranscriptParagraphs.continuesHeader(gap: turn.start - previous.end) {
+                turnBlocks.append(turnText)
+            } else {
+                let timestamp = Self.formatTimestamp(seconds: turn.start)
+                turnBlocks.append("[\(timestamp)] \(speakerName):\n\(turnText)")
+            }
+            previous = (header, turn.end)
         }
 
         if !turnBlocks.isEmpty {

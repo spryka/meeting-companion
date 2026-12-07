@@ -9,9 +9,9 @@ Meeting Companion использует OpenSpec со схемой `intent-driven
 Сборка описана в [README](README.md), архитектурные границы и команды проверок —
 в [AGENTS.md](AGENTS.md).
 
-Для сборки нужен полный Xcode с Metal Toolchain. Выберите его через
-`DEVELOPER_DIR`; при необходимости укажите установленный набор `TOOLCHAINS`,
-не меняя глобальный `xcode-select`.
+Для сборки нужен полный Xcode с Metal Toolchain. Проверьте выбор Xcode командой
+`xcode-select -p`. Если `xcrun metal --version` не запускается, укажите
+установленный Metal Toolchain через `TOOLCHAINS`.
 
 Для работы со спецификациями установите OpenSpec CLI 1.15.0. Конфигурация и
 локальная схема уже находятся в репозитории; повторный `openspec init` не нужен.

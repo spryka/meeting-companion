@@ -40,15 +40,15 @@ struct EchoCancellerTests {
         try createWAV(url: hostURL, frames: 16000, silent: false)
         try createWAV(url: remoteURL, frames: 16000, silent: true)
 
-        let result = EchoCanceller.process(
+        let result = try EchoCanceller.process(
             host: hostURL,
             remote: remoteURL,
             destination: destURL,
-            requested: true
+            mode: .on
         )
 
-        // Silent reference must enter zero-reference bypass
-        #expect(result.outcome == .applied)
+        // Do not classify a silent reference as successfully processed.
+        #expect(result.outcome == .bypassed)
         #expect(result.warnings.isEmpty)
         #expect(result.audioURL == hostURL)
     }
@@ -66,11 +66,11 @@ struct EchoCancellerTests {
         try createWAV(url: remoteURL, frames: 16000, silent: false)
 
         // Case A: No executable provided or found -> MUST NOT silently bypass, must return failed outcome with warning
-        let noExeResult = EchoCanceller.process(
+        let noExeResult = try EchoCanceller.process(
             host: hostURL,
             remote: remoteURL,
             destination: destURL,
-            requested: true,
+            mode: .on,
             executableURL: URL(fileURLWithPath: "/nonexistent/meeting-aec")
         )
         #expect(noExeResult.outcome == .failed)
@@ -78,7 +78,7 @@ struct EchoCancellerTests {
 
         // Case B: Provide dummy executable that produces expected output frames
         let dummyScriptURL = tempDir.appendingPathComponent("mock-aec.sh")
-        // The mock script copies raw PCM from host after the 44-byte WAV header and outputs to stdout
+        // The mock script copies PCM from the requested offset and outputs to stdout
         let scriptContent = """
         #!/bin/sh
         # Arguments: $1=host $2=remote $3=hostOffset $4=remoteOffset $5=frames
@@ -93,11 +93,11 @@ struct EchoCancellerTests {
         try scriptContent.write(to: dummyScriptURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dummyScriptURL.path)
 
-        let successResult = EchoCanceller.process(
+        let successResult = try EchoCanceller.process(
             host: hostURL,
             remote: remoteURL,
             destination: destURL,
-            requested: true,
+            mode: .on,
             executableURL: dummyScriptURL
         )
 

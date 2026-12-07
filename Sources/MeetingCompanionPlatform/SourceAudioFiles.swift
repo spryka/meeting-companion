@@ -1,11 +1,13 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import MeetingCompanionCore
 
 // Accessed only on Recorder's serial audio queue.
 final class SourceAudioFiles {
     private let host: SourceAudioFile
     private let remote: SourceAudioFile
+    private(set) var muteSampleRanges: [MuteSampleRange] = []
     private var startTime: CMTime?
     private var recording = false
     private var muteIntervals: [(start: Double, end: Double)] = []
@@ -73,13 +75,27 @@ final class SourceAudioFiles {
             if microphone && muteIntervals.contains(where: { $0.start < bufferEnd && $0.end > bufferStart }) {
                 // Write silence incrementally so a long mute never creates a large catch-up write.
                 let end = offset + Double(buffer.frameLength) / buffer.format.sampleRate
+                // Pending conversion can still contain unmuted samples.
+                try host.drainConverter()
+                let before = host.framePosition
                 try host.appendSilence(until: max(0, end))
+                recordMutedFrames(from: before, to: host.framePosition)
                 if !archive.isEmpty { try archive[0].appendSilence(until: max(0, end)) }
                 return
             }
             try (microphone ? host : remote).append(buffer, seconds: offset)
             if !archive.isEmpty { try archive[microphone ? 0 : 1].append(buffer, seconds: offset) }
         } catch { failure = error }
+    }
+
+    private func recordMutedFrames(from start: Int64, to end: Int64) {
+        guard start < end else { return }
+        if let last = muteSampleRanges.last, last.endFrame >= start {
+            muteSampleRanges[muteSampleRanges.count - 1] = .init(startFrame: last.startFrame,
+                                                                endFrame: max(last.endFrame, end))
+        } else {
+            muteSampleRanges.append(.init(startFrame: start, endFrame: end))
+        }
     }
 
     func finish(duration: TimeInterval) throws {
@@ -91,8 +107,19 @@ final class SourceAudioFiles {
             do { try source.drainConverter() } catch { finishError = error }
         }
         let duration = max(duration, sources.map(\.duration).max() ?? 0)
+        let before = host.framePosition
         for source in sources {
             do { try source.finish(duration: duration) } catch { finishError = error }
+        }
+        let after = host.framePosition
+        if let startTime, before < after {
+            func paddedFrame(at timestamp: Double) -> Int64 {
+                let frame = ((timestamp - startTime.seconds) * host.sampleRate).rounded()
+                return Int64(min(Double(after), max(Double(before), frame)))
+            }
+            for interval in muteIntervals {
+                recordMutedFrames(from: paddedFrame(at: interval.start), to: paddedFrame(at: interval.end))
+            }
         }
         if let error = failure ?? finishError { throw error }
     }
@@ -117,6 +144,8 @@ final class SourceAudioFile {
     private var position: AVAudioFramePosition = 0
     private var inputPosition: Double?
     private var conversionPosition: AVAudioFramePosition = 0
+    var framePosition: AVAudioFramePosition { position }
+    var sampleRate: Double { format.sampleRate }
     var duration: Double { Double(position) / format.sampleRate }
 
     init(url: URL, sampleRate: Double = 16000, channels: AVAudioChannelCount = 1) throws {

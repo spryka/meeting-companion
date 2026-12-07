@@ -1,12 +1,10 @@
 import SwiftUI
 
 struct RecordingFormTitle {
-    private(set) var text: String
-    private var userEdited = false
-    init(text: String) { self.text = text }
-    mutating func edit(_ value: String) { text = value; userEdited = true }
-    mutating func meetingChanged(_ meeting: MeetingContext?) {
-        if !userEdited { text = meeting?.summary ?? "Новая встреча" }
+    var custom: String?
+
+    func text(for meeting: MeetingContext?) -> String {
+        custom ?? meeting?.summary ?? "Новая встреча"
     }
 }
 
@@ -18,7 +16,7 @@ struct FullRecorderView: View {
     init(viewModel: RecorderViewModel, showSettings: @escaping () -> Void, title: String? = nil) {
         self.viewModel = viewModel
         self.showSettings = showSettings
-        _titleDraft = State(initialValue: RecordingFormTitle(text: title ?? viewModel.selectedMeeting?.summary ?? "Новая встреча"))
+        _titleDraft = State(initialValue: RecordingFormTitle(custom: title))
     }
 
     var recordingAction: (title: String, perform: () async -> Bool) {
@@ -35,10 +33,10 @@ struct FullRecorderView: View {
                 return await viewModel.stopRecordingIntent(sessionID: sessionID)
             })
         }
-        let title = titleDraft.text
+        let title = viewModel.selectedMeeting == nil ? titleDraft.text(for: nil) : titleDraft.custom
         return ("Начать запись", {
             guard !viewModel.settingsPresented else { return false }
-            let started = await viewModel.startRecordingIntent(customTitle: title.isEmpty ? nil : title)
+            let started = await viewModel.startRecordingIntent(customTitle: title)
             if started { viewModel.mainPage = .history }
             return started
         })
@@ -46,6 +44,7 @@ struct FullRecorderView: View {
 
     var body: some View {
         let action = recordingAction
+        let displayedTitle = viewModel.isRecording ? viewModel.lastRecordingTitle : titleDraft.text(for: viewModel.selectedMeeting)
         ODDialog(title: "Новая запись", close: { viewModel.mainPage = .history }) {
             Text("Выбери встречу и источник звука. После остановки запись появится в библиотеке.")
                 .font(.system(size: 14)).foregroundStyle(ODColors.muted)
@@ -89,10 +88,23 @@ struct FullRecorderView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 20) {
-                    MeetingPicker(viewModel: viewModel, calendar: viewModel.calendar)
+                    MeetingPicker(viewModel: viewModel, calendar: viewModel.calendar, selection: Binding(
+                        get: { viewModel.selectedMeeting },
+                        set: { meeting in
+                            guard !viewModel.settingsPresented else { return }
+                            viewModel.selectedMeeting = meeting
+                            titleDraft.custom = nil
+                        }
+                    ))
 
                     ODField(title: "Название записи") {
-            TextField("Название записи", text: Binding(get: { viewModel.isRecording ? viewModel.lastRecordingTitle : titleDraft.text }, set: { if !viewModel.settingsPresented { titleDraft.edit($0) } }))
+                        TextField("Название записи", text: Binding(
+                            get: { displayedTitle },
+                            set: { value in
+                                guard !viewModel.settingsPresented, value != displayedTitle else { return }
+                                titleDraft.custom = value
+                            }
+                        ))
                         .odInput()
                         .disabled(viewModel.isBusy || viewModel.isRecording)
                     }
@@ -133,7 +145,7 @@ struct FullRecorderView: View {
             }
             .keyboardShortcut(.defaultAction)
             .buttonStyle(ODButtonStyle(primary: true))
-            .disabled(viewModel.isRecording ? viewModel.isBusy : !viewModel.canStartRecording || titleDraft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(viewModel.isRecording ? viewModel.isBusy : !viewModel.canStartRecording || titleDraft.text(for: viewModel.selectedMeeting).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .disabled(viewModel.settingsPresented)
         .allowsHitTesting(!viewModel.settingsPresented)
@@ -144,9 +156,6 @@ struct FullRecorderView: View {
             viewModel.setRecordingFormVisible(true)
         }
         .onDisappear { viewModel.setRecordingFormVisible(false) }
-        .onChange(of: viewModel.selectedMeeting) { _, newMeeting in
-            titleDraft.meetingChanged(newMeeting)
-        }
         .transaction { $0.animation = nil; $0.disablesAnimations = true }
     }
 }
@@ -154,11 +163,12 @@ struct FullRecorderView: View {
 struct MeetingPicker: View {
     @ObservedObject var viewModel: RecorderViewModel
     @ObservedObject var calendar: MeetingCalendar
+    @Binding var selection: MeetingContext?
 
     var body: some View {
         ODField(title: "Встреча") {
             let events = calendar.events + (viewModel.selectedMeeting.map { calendar.events.contains($0) ? [] : [$0] } ?? [])
-            ODMenuField(title: "Встреча", selection: $viewModel.selectedMeeting,
+            ODMenuField(title: "Встреча", selection: $selection,
                 options: [("Без встречи", Optional<MeetingContext>.none)] + events.map {
                     ($0.start.formatted(date: .omitted, time: .shortened) + " · " + $0.summary, Optional($0))
                 })

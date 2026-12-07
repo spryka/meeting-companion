@@ -114,6 +114,7 @@ public struct PipelineProgressEvent: Sendable {
     public let step: Int?
     public let steps: Int?
     public let warning: String?
+    public let skipReason: String?
 
     public init(
         stage: TranscriptionProgress.Stage,
@@ -123,7 +124,8 @@ public struct PipelineProgressEvent: Sendable {
         step: Int? = nil,
         steps: Int? = nil,
         warning: String? = nil,
-        state: TranscriptionProgress.State? = nil
+        state: TranscriptionProgress.State? = nil,
+        skipReason: String? = nil
     ) {
         self.state = state
         self.stage = stage
@@ -133,6 +135,7 @@ public struct PipelineProgressEvent: Sendable {
         self.step = step
         self.steps = steps
         self.warning = warning
+        self.skipReason = skipReason
     }
 
     public func formatStdoutLine() -> String {
@@ -146,6 +149,7 @@ public struct PipelineProgressEvent: Sendable {
         if let step { dict["step"] = step }
         if let steps { dict["steps"] = steps }
         if let warning { dict["warning"] = warning }
+        if let skipReason { dict["skipReason"] = skipReason }
         if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
            let str = String(data: data, encoding: .utf8) {
             return "MEETING_PROGRESS " + str

@@ -27,19 +27,19 @@ struct SpeakerReviewTests {
         let model = try await fixture.open()
         let saved = try Data(contentsOf: fixture.result.appendingPathComponent("edits.json"))
         model.openVoiceReview(anchorTurnID: "t8")
-        #expect(model.voiceDraft?.scope == .single && model.voiceDraft?.inputName == "")
+        #expect(model.voiceDraft?.scope == .group && model.voiceDraft?.inputName == "")
         model.updateVoiceName("Анна")
-        model.setVoiceScope(.remaining)
+        model.setVoiceScope(.single)
         model.selectVoice(model.voiceGroups[0].id)
         #expect(model.voiceDraft?.anchorTurnID == "t0")
         model.setUnrecognizedVoiceFilter(true)
         #expect(model.showOnlyUnrecognizedVoices)
         #expect(model.voiceDraft?.anchorTurnID != "t0")
         model.returnToTranscript(turnID: "t8")
-        #expect(!model.voiceReviewVisible && model.highlightedTurnID == "t8")
+        #expect(!model.voiceReviewVisible && model.highlightedTurnIDs == ["t8"])
         #expect(!(await fixture.manager.prepareForRetry(fixture.recording)))
         model.openVoiceReview(anchorTurnID: "t8")
-        #expect(model.voiceDraft?.inputName == "Анна" && model.voiceDraft?.scope == .remaining)
+        #expect(model.voiceDraft?.inputName == "Анна" && model.voiceDraft?.scope == .single)
         model.cancelVoiceInput()
         #expect(!model.hasUnsavedChanges)
         #expect(try Data(contentsOf: fixture.result.appendingPathComponent("edits.json")) == saved)
@@ -53,11 +53,11 @@ struct SpeakerReviewTests {
         let anchor = try #require(model.voiceDraft?.anchorTurnID)
         model.returnToTranscript()
         model.openVoiceReview(anchorTurnID: anchor)
-        #expect(model.voiceDraft?.scope == .single)
-        model.setVoiceScope(.remaining)
+        #expect(model.voiceDraft?.scope == .group)
+        model.setVoiceScope(.single)
         model.returnToTranscript()
         model.openVoiceReview()
-        #expect(model.voiceDraft?.anchorTurnID == anchor && model.voiceDraft?.scope == .remaining)
+        #expect(model.voiceDraft?.anchorTurnID == anchor && model.voiceDraft?.scope == .single)
     }
 
     @Test func headerReopensHiddenDirtyDraftAfterReturningFromAnotherVoice() async throws {
@@ -324,7 +324,7 @@ struct SpeakerReviewTests {
         model.openVoiceReview()
         await model.playVoiceTurn("t8")
         model.returnToTranscript(turnID: "t1")
-        #expect(model.highlightedTurnID == "t1")
+        #expect(model.highlightedTurnIDs == ["t1"])
         #expect(model.playbackSeekPosition == model.playbackPosition)
     }
     @Test func fragmentUsesCurrentPlayerAndStopsOnVoiceOrScreenChange() async throws {
@@ -349,7 +349,7 @@ struct SpeakerReviewTests {
         await model.playVoiceTurn("t6")
         model.returnToTranscript(turnID: "t6")
         #expect(model.fragmentTurnID == nil && model.playbackState == .ready)
-        #expect(model.highlightedTurnID == "t6")
+        #expect(model.highlightedTurnIDs == ["t6"])
     }
     @Test func groupSavePreservesManualTextAndNextIsSeparate() async throws {
         let fixture = try SpeakerReviewFixture()
@@ -433,7 +433,7 @@ struct SpeakerReviewTests {
         #expect(try Data(contentsOf: fixture.result.appendingPathComponent("edits.json")) == saved)
         model.cancelVoiceInput()
         model.returnToTranscript(turnID: "t6")
-        #expect(!model.voiceReviewVisible && model.highlightedTurnID == "t6")
+        #expect(!model.voiceReviewVisible && model.highlightedTurnIDs == ["t6"])
     }
 
     @Test(arguments: ["disk", "revision", "result", "draft", "foreign"])
@@ -477,7 +477,7 @@ struct SpeakerReviewTests {
         #expect(try Data(contentsOf: file) == saved)
     }
 
-    @Test func quickRemainingRetainsEarlierNamesAndTextOverrides() async throws {
+    @Test func quickGroupRetainsManualNamesAndTextOverrides() async throws {
         let fixture = try SpeakerReviewFixture()
         defer { fixture.close() }
         let model = try await fixture.open()

@@ -11,7 +11,7 @@ private struct MockAutoAssignWorker: TranscriptionRunnerProtocol, VoiceEmbedding
         prepare: Bool, availability: Bool, pipeline: RecognitionPipeline, onOutput: (@Sendable (String) -> Void)?
     ) async throws -> (output: String, succeeded: Bool) { throw TranscriptEditsError.notImplemented }
 
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
              onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         throw TranscriptEditsError.notImplemented
     }

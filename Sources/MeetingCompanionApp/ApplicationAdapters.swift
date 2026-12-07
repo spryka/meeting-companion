@@ -43,13 +43,13 @@ public final class PlatformTranscriptionRunner: TranscriptionRunnerProtocol, Voi
     public func run(
         recording: URL,
         pipeline: RecognitionPipeline,
-        echoCancellation: Bool,
+        echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?
     ) async throws -> URL {
         return try await Transcription.run(
             recording: recording,
             pipeline: pipeline,
-            echoCancellation: echoCancellation,
+            echoCancellationMode: echoCancellationMode,
             onProgress: onProgress
         )
     }

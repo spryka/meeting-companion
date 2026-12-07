@@ -12,7 +12,7 @@ private final class FeedbackRunner: TranscriptionRunnerProtocol, @unchecked Send
     var waiting: Bool { lock.withLock { continuation != nil } }
     func checkDependenciesWithOutput(prepare: Bool, availability: Bool, pipeline: RecognitionPipeline,
         onOutput: (@Sendable (String) -> Void)?) async throws -> (output: String, succeeded: Bool) { ("synthetic", true) }
-    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellation: Bool,
+    func run(recording: URL, pipeline: RecognitionPipeline, echoCancellationMode: EchoCancellationMode,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?) async throws -> URL {
         await withCheckedContinuation { continuation in
             lock.withLock { self.continuation = continuation; progress = onProgress }

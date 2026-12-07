@@ -237,11 +237,18 @@ struct WorkspaceKeyboardTests {
         let sheet = try #require(window.attachedSheet)
         let title = try #require(fixture.views(sheet.contentView).compactMap { $0 as? NSTextField }
             .first { $0.placeholderString == "Название записи" })
+        let now = Date()
+        let event = MeetingContext(id: "future", calendar: "synthetic", summary: "Выбранная встреча",
+            start: now.addingTimeInterval(60), end: now.addingTimeInterval(600))
+        fixture.model.calendar.events = [event]
+        fixture.model.selectedMeeting = event
+        try await fixture.settle("Selected meeting fills the open title field") { title.stringValue == event.summary }
         title.selectText(nil)
         let editor = try #require(sheet.firstResponder as? NSTextView)
         editor.insertText("Synthetic draft title", replacementRange: NSRange(location: NSNotFound, length: 0))
         fixture.delegate.showSettings()
         try await fixture.settle { fixture.model.settingsPresented && !title.isEnabled }
+        fixture.model.calendar.events = []
         fixture.pressEscape(in: sheet)
         try await fixture.settle("Escape closes only Settings above the form") { !fixture.model.settingsPresented }
         #expect(fixture.model.mainPage == .recording && window.attachedSheet === sheet)
@@ -938,15 +945,15 @@ struct WorkspaceKeyboardTests {
         for index in current.rows.indices {
             #expect(window.performKeyEquivalent(with: fixture.key("", code: 125)))
             try await fixture.settle {
-                current.highlightedTurnID == current.rows[index].id && current.playbackPosition == current.rows[index].start
+                current.highlightedTurnIDs == [current.rows[index].id] && current.playbackPosition == current.rows[index].start
             }
         }
         let count = fixture.transport.seekTargets.count
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125))
-        #expect(fixture.transport.seekTargets.count == count && current.highlightedTurnID == current.rows.last?.id)
+        #expect(fixture.transport.seekTargets.count == count && current.highlightedTurnIDs == Set(current.rows.last.map { [$0.id] } ?? []))
         await current.seekPlayback(to: 1.2)
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125))
-        try await fixture.settle { current.playbackPosition == 5 && current.highlightedTurnID == current.rows[2].id }
+        try await fixture.settle { current.playbackPosition == 5 && current.highlightedTurnIDs == [current.rows[2].id] }
         window.sendEvent(fixture.key("", code: 125, type: .keyUp))
         current.togglePlayback()
         fixture.transport.onEvent?(.position(11))
@@ -954,7 +961,7 @@ struct WorkspaceKeyboardTests {
         try await fixture.settle { current.playbackPosition == 5 }
         await current.seekPlayback(to: 0)
         _ = window.performKeyEquivalent(with: fixture.key("", code: 126))
-        try await fixture.settle { current.highlightedTurnID == current.rows.first?.id && current.playbackPosition == 1 }
+        try await fixture.settle { current.highlightedTurnIDs == Set(current.rows.first.map { [$0.id] } ?? []) && current.playbackPosition == 1 }
         let first = fixture.transport.seekTargets.count
         _ = window.performKeyEquivalent(with: fixture.key("", code: 126))
         #expect(fixture.transport.seekTargets.count == first)
@@ -975,7 +982,7 @@ struct WorkspaceKeyboardTests {
         try await fixture.settle {
             fixture.transport.completedSeeks == 2 && current.playbackPosition == 10
         }
-        #expect(current.highlightedTurnID == current.rows.last?.id)
+        #expect(current.highlightedTurnIDs == Set(current.rows.last.map { [$0.id] } ?? []))
         #expect(fixture.transport.seekTargets == [1, 10])
     }
 
@@ -1020,7 +1027,7 @@ struct WorkspaceKeyboardTests {
             try #require(fixture.transport.seekTargets.last == starts[index],
                          "Held Down skipped equal-timestamp turn \(index)")
             fixture.transport.onEvent?(.position(CMTime(seconds: starts[index], preferredTimescale: 600).seconds + 0.02))
-            #expect(current.highlightedTurnID == current.rows[index].id)
+            #expect(current.highlightedTurnIDs == [current.rows[index].id])
         }
     }
 
@@ -1037,13 +1044,56 @@ struct WorkspaceKeyboardTests {
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125))
         try await fixture.settle { current.playbackPosition == 1 }
         fixture.transport.onEvent?(.position(1.02))
-        #expect(current.highlightedTurnID == current.rows[0].id)
+        #expect(current.highlightedTurnIDs == [current.rows[0].id])
         window.sendEvent(fixture.key("", code: 125, type: .keyUp))
         try await fixture.settle("Real keyUp returns navigation ownership to playback") { current.turnNavigation == nil }
         fixture.transport.onEvent?(.position(min(1 + duration, 1.25)))
         #expect(current.turnNavigation == nil)
-        #expect(current.highlightedTurnID == (duration < 0.25 ? nil : current.rows[1].id))
+        #expect(current.highlightedTurnIDs == (duration < 0.25 ? [] : [current.rows[0].id, current.rows[1].id]))
         #expect(current.follow.isFollowing && current.playbackState == .playing)
+    }
+
+    @Test(arguments: [true, false])
+    func releasingOverlappingTurnScrollsOnlyIfTheTargetIsInactive(targetActive: Bool) async throws {
+        let fixture = try KeyboardFixture()
+        defer { fixture.close() }
+        try await fixture.ready()
+        try await fixture.loadPlayableRecording(longText: true, turnStarts: [1, 5, 10], turnDuration: 20)
+        let current = try #require(fixture.model.workspace.current)
+        let window = fixture.delegate.window!
+        let surface = try #require(fixture.navigation("transcript"))
+        let scroll = try #require(surface.enclosingScrollView)
+        #expect(window.makeFirstResponder(surface))
+        current.togglePlayback()
+        fixture.transport.onEvent?(.position(1.1))
+        let first = current.rows[0].id
+        let second = current.rows[1].id
+        let firstY = scroll.contentView.bounds.origin.y
+
+        #expect(window.performKeyEquivalent(with: fixture.key("", code: 125)))
+        try await fixture.settle { current.playbackPosition == 5 && scroll.contentView.bounds.origin.y > firstY + 100 }
+        #expect(current.turnNavigation?.turnID == second)
+        if targetActive {
+            fixture.transport.onEvent?(.position(0))
+            await Task.yield()
+        }
+        let followRequest = current.follow.request
+        fixture.transport.onEvent?(.position(targetActive ? 5.1 : 1.1))
+        #expect(current.highlightedTurnIDs == [second])
+        let selectedY = scroll.contentView.bounds.origin.y
+        window.sendEvent(fixture.key("", code: 125, type: .keyUp))
+        try await fixture.settle { current.turnNavigation == nil }
+        #expect(current.follow.targetID == first)
+        if targetActive {
+            #expect(current.follow.request > followRequest)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(abs(scroll.contentView.bounds.origin.y - selectedY) < 1)
+            #expect(current.activeTurnIDs == [first, second])
+            #expect(current.highlightedTurnIDs == [first, second])
+        } else {
+            try await fixture.settle { scroll.contentView.bounds.origin.y < selectedY - 100 }
+            #expect(current.activeTurnIDs == [first])
+        }
     }
 
     @Test func heldTurnArrowCanVisitZeroLengthTurnsAndReturnToFollow() async throws {
@@ -1060,13 +1110,13 @@ struct WorkspaceKeyboardTests {
             _ = window.performKeyEquivalent(with: fixture.key("", code: 125, repeatKey: index > 0))
             try await fixture.settle { fixture.transport.seekTargets.count == index + 1 }
             fixture.transport.onEvent?(.position(CMTime(seconds: starts[index], preferredTimescale: 600).seconds))
-            #expect(current.highlightedTurnID == current.rows[index].id)
+            #expect(current.highlightedTurnIDs == [current.rows[index].id])
         }
         fixture.transport.onEvent?(.ended)
         window.sendEvent(fixture.key("", code: 125, type: .keyUp))
         #expect(current.playbackState == .ready && current.playbackPosition == current.playbackDuration)
         current.returnToPlayback()
-        #expect(current.turnNavigation == nil && current.highlightedTurnID == nil)
+        #expect(current.turnNavigation == nil && current.highlightedTurnIDs.isEmpty)
     }
 
     @Test func loadingTextTurnDoesNotBlockFollowWhenAudioBecomesReady() async throws {
@@ -1088,7 +1138,7 @@ struct WorkspaceKeyboardTests {
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125))
         try await fixture.settle { clip.bounds.origin.y > 100 }
         let before = clip.bounds.origin.y
-        #expect(current.highlightedTurnID == current.rows[0].id && fixture.transport.seekTargets.isEmpty)
+        #expect(current.highlightedTurnIDs == [current.rows[0].id] && fixture.transport.seekTargets.isEmpty)
         window.sendEvent(fixture.key("", code: 125, type: .keyUp))
         fixture.transport.releasePreparation()
         try await loading.value
@@ -1096,7 +1146,7 @@ struct WorkspaceKeyboardTests {
         _ = window.performKeyEquivalent(with: fixture.key(" ", code: 49))
         fixture.transport.onEvent?(.position(5.1))
         #expect(current.follow.targetID == current.rows[1].id && current.playbackState == .playing)
-        #expect(current.turnNavigation == nil && current.highlightedTurnID == current.rows[1].id)
+        #expect(current.turnNavigation == nil && current.highlightedTurnIDs == [current.rows[1].id])
         try await fixture.settle("Ready playback resumes actual turn reveal after loading text navigation") {
             clip.bounds.origin.y > before + 100
         }
@@ -1118,7 +1168,7 @@ struct WorkspaceKeyboardTests {
         fixture.transport.onEvent?(.position(CMTime(seconds: 1.0009, preferredTimescale: 600).seconds))
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125))
         try await fixture.settle { fixture.transport.completedSeeks == 2 }
-        #expect(fixture.transport.seekTargets.last == 1.0010 && current.highlightedTurnID == current.rows[1].id)
+        #expect(fixture.transport.seekTargets.last == 1.0010 && current.highlightedTurnIDs == [current.rows[1].id])
     }
 
     @Test func heldLoadingNavigationKeepsAnchorWhenAudioBecomesReady() async throws {
@@ -1137,12 +1187,12 @@ struct WorkspaceKeyboardTests {
         #expect(window.makeFirstResponder(fixture.navigation("transcript")))
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125))
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125, repeatKey: true))
-        #expect(current.highlightedTurnID == current.rows[1].id && fixture.transport.seekTargets.isEmpty)
+        #expect(current.highlightedTurnIDs == [current.rows[1].id] && fixture.transport.seekTargets.isEmpty)
         fixture.transport.releasePreparation()
         try await loading.value
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125, repeatKey: true))
         try await fixture.settle { fixture.transport.completedSeeks == 1 }
-        #expect(fixture.transport.seekTargets == [10] && current.highlightedTurnID == current.rows[2].id)
+        #expect(fixture.transport.seekTargets == [10] && current.highlightedTurnIDs == [current.rows[2].id])
     }
 
     @Test func readinessAndFirstHeldDownInSameActorTurnKeepTextOnlyAnchor() async throws {
@@ -1161,13 +1211,13 @@ struct WorkspaceKeyboardTests {
         #expect(window.makeFirstResponder(fixture.navigation("transcript")))
         fixture.transport.releasePreparation()
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125))
-        #expect(current.highlightedTurnID == current.rows[0].id && fixture.transport.seekTargets.isEmpty)
+        #expect(current.highlightedTurnIDs == [current.rows[0].id] && fixture.transport.seekTargets.isEmpty)
         try await loading.value
         #expect(current.playbackState == .ready && fixture.transport.seekTargets.isEmpty)
-        #expect(current.highlightedTurnID == current.rows[0].id)
+        #expect(current.highlightedTurnIDs == [current.rows[0].id])
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125, repeatKey: true))
         try await fixture.settle { fixture.transport.completedSeeks == 1 }
-        #expect(fixture.transport.seekTargets == [5] && current.highlightedTurnID == current.rows[1].id)
+        #expect(fixture.transport.seekTargets == [5] && current.highlightedTurnIDs == [current.rows[1].id])
     }
 
     @Test(arguments: ["keyUp", "control", "inactive", "settings", "editor"])
@@ -1183,7 +1233,7 @@ struct WorkspaceKeyboardTests {
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125))
         try await fixture.settle { current.playbackPosition == 1 }
         fixture.transport.onEvent?(.position(5.1))
-        #expect(current.highlightedTurnID == current.rows[0].id)
+        #expect(current.highlightedTurnIDs == [current.rows[0].id])
         switch boundary {
         case "keyUp": window.sendEvent(fixture.key("", code: 125, type: .keyUp))
         case "control": fixture.searchField?.selectText(nil)
@@ -1191,7 +1241,7 @@ struct WorkspaceKeyboardTests {
         case "settings": #expect(fixture.model.presentSettings())
         default: current.openTextEditing(for: current.rows[0].id)
         }
-        try await fixture.settle { current.turnNavigation == nil && current.highlightedTurnID == current.rows[1].id }
+        try await fixture.settle { current.turnNavigation == nil && current.highlightedTurnIDs == [current.rows[1].id] }
         #expect(fixture.transport.seekTargets == [1])
     }
 
@@ -1211,7 +1261,7 @@ struct WorkspaceKeyboardTests {
             _ = window.performKeyEquivalent(with: fixture.key("", code: 126, repeatKey: offset > 0))
             try await fixture.settle { fixture.transport.completedSeeks == offset + 2 }
             fixture.transport.onEvent?(.position(CMTime(seconds: starts[index], preferredTimescale: 600).seconds + 0.02))
-            try #require(fixture.transport.seekTargets.last == starts[index] && current.highlightedTurnID == current.rows[index].id)
+            try #require(fixture.transport.seekTargets.last == starts[index] && current.highlightedTurnIDs == [current.rows[index].id])
         }
     }
 
@@ -1228,9 +1278,9 @@ struct WorkspaceKeyboardTests {
         current.setPlaybackRate(1.5)
         try await fixture.settle("Position/rate callback before Task must not discard pending turn") { current.playbackPosition == 1 }
         #expect(fixture.model.presentSettings())
-        let selected = current.highlightedTurnID
+        let selected = current.highlightedTurnIDs
         await current.seekPlayback(to: 5)
-        #expect(current.highlightedTurnID == selected && current.playbackPosition == 1)
+        #expect(current.highlightedTurnIDs == selected && current.playbackPosition == 1)
     }
 
     @Test(arguments: ["settings", "modal", "control", "selection", "closed", "inactive"])
@@ -1351,7 +1401,7 @@ struct WorkspaceKeyboardTests {
         _ = window.performKeyEquivalent(with: fixture.key("", code: 124))
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125))
         try await fixture.settle("Last Down wins over earlier queued Right") {
-            current.playbackPosition == 10 && current.highlightedTurnID == current.rows[1].id
+            current.playbackPosition == 10 && current.highlightedTurnIDs == [current.rows[1].id]
         }
     }
 
@@ -1387,7 +1437,7 @@ struct WorkspaceKeyboardTests {
         #expect(window.makeFirstResponder(fixture.navigation("transcript")))
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125))
         _ = window.performKeyEquivalent(with: fixture.key("", code: 125))
-        #expect(current.highlightedTurnID == current.rows.last?.id)
+        #expect(current.highlightedTurnIDs == Set(current.rows.last.map { [$0.id] } ?? []))
         #expect(fixture.transport.seekTargets.isEmpty && fixture.transport.playCount == 0)
     }
 

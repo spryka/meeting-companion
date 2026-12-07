@@ -554,8 +554,11 @@ final class RecorderViewModel: ObservableObject {
             invalidateTranscriptionReadiness()
         }
     }
-    @Published var echoCancellation: Bool {
-        didSet { defaults.set(echoCancellation, forKey: "echoCancellation") }
+    @Published var echoCancellationMode: EchoCancellationMode {
+        didSet { defaults.set(echoCancellationMode.rawValue, forKey: "echoCancellationMode") }
+    }
+    var canChangeEchoCancellationMode: Bool {
+        !isRecording && !isBusy && transcriptionJobs == 0 && preparationState == .idle
     }
     @Published var activeSessionID: UUID?
     @Published private(set) var sessionStarting = false
@@ -882,7 +885,9 @@ final class RecorderViewModel: ObservableObject {
         self.outputDirectory = initialOutputDirectory
         let pipeline = Self.loadRecognitionPipeline(from: defaults)
         self.recognitionPipeline = pipeline
-        self.echoCancellation = defaults.bool(forKey: "echoCancellation")
+        let echoMode = defaults.string(forKey: "echoCancellationMode").flatMap(EchoCancellationMode.init(rawValue:))
+            ?? (defaults.bool(forKey: "echoCancellation") ? .on : .off)
+        self.echoCancellationMode = echoMode
         self.captureBackend = AudioCaptureBackend(rawValue: defaults.string(forKey: "captureBackend") ?? "") ?? .coreAudioTap
         self.selectedMicrophoneID = defaults.string(forKey: Self.selectedMicrophoneIDKey) ?? Self.defaultMicrophoneID
         self.calendar = MeetingCalendar(defaults: defaults, calendarCatalogProvider: calendarCatalogProvider)
@@ -1582,7 +1587,7 @@ final class RecorderViewModel: ObservableObject {
         let voicePolicy = voiceIdentityEnabled ? voiceMatchPolicy : nil
         let settings = ProcessingJobSettings(
             pipeline: nil,
-            echoCancellation: echoCancellation,
+            echoCancellationMode: echoCancellationMode,
             voiceMatchPolicy: voicePolicy,
             voiceFeatureGeneration: voicePolicy != nil ? voiceLearning.featureGeneration : nil
         )

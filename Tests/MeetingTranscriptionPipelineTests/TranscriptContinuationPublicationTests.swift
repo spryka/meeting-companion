@@ -4,7 +4,7 @@ import MeetingCompanionCore
 @testable import MeetingTranscriptionPipeline
 
 @Suite struct TranscriptContinuationPublicationTests {
-    @Test func lateDurationBoundaryDoesNotHideEarlierUnambiguousPair() throws {
+    @Test func shortInsertionsLeaveUnpunctuatedPhraseIntact() throws {
         func channel(_ id: TranscriptDocument.SourceID, _ words: [PipelineWord]) -> PipelineRunner.ChannelAudio {
             let path = "raw/meeting.\(id.rawValue)_record.wav"
             return .init(id: id, originalURL: URL(fileURLWithPath: "/unused/" + path),
@@ -20,25 +20,27 @@ import MeetingCompanionCore
             playback: .init(status: .unavailable, mixPath: nil),
             additionalWarnings: [.init(code: "playback_mix_failed", sourceID: nil, message: "Synthetic text-only")])
         let text = try TranscriptExportFormatter().format(document: doc, edits: .initial(resultID: doc.resultID))
-        #expect(text.contains("слово0…"))
-        #expect(text.contains("…слово1"))
-        #expect(doc.turns.last?.wordIDs.count == 30)
+        #expect(text.contains("слово0 слово1 слово2"))
+        #expect(!text.contains("…"))
+        #expect(doc.turns.map { $0.wordIDs.count } == [32, 1, 1])
     }
 
-    @Test func generatedAndUserExportsShareMarkersAndPreserveJSON() throws {
+    @Test func generatedTextKeepsOneLinePerTurnAndPreservesLegacyJSON() throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Fixtures/transcript-document/chronological.json")
-        let doc = try JSONDecoder().decode(TranscriptDocument.self, from: Data(contentsOf: fixture))
+        var payload = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as? [String: Any])
+        payload["aec"] = ["mode": "off", "requested": false, "outcome": "disabled"]
+        let doc = try JSONDecoder().decode(TranscriptDocument.self, from: JSONSerialization.data(withJSONObject: payload))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("meeting")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let published = try TranscriptPublisher(recordingDirectory: root).publish(document: doc, recordingStem: "meeting")
         let generated = try String(contentsOf: published.deletingLastPathComponent().appendingPathComponent("transcript.txt"), encoding: .utf8)
         let exported = try TranscriptExportFormatter().format(document: doc, edits: .initial(resultID: doc.resultID))
-        for text in ["Обсудим…", "Да", "…релиз"] {
-            #expect(generated.contains(text))
-            #expect(exported.contains(text))
-        }
+        #expect(generated.contains("[00:00:10] Speaker 1: Обсудим\n"))
+        #expect(generated.contains("Speaker 1: релиз\n"))
+        #expect(!generated.contains("…"))
+        #expect(!exported.contains("…"))
         let loaded = try TranscriptDocument.load(from: published, recordingDirectory: root)
         #expect(loaded.words == doc.words && loaded.baselineWords == doc.baselineWords && loaded.turns == doc.turns)
     }
