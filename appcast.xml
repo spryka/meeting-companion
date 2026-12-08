@@ -5,6 +5,16 @@
         <description>Обновления Meeting Companion для Apple Silicon</description>
         <language>ru</language>
         <item>
+            <title>2.4.0</title>
+            <description><![CDATA[<ul><li>Добавил распознавание русско-английских встреч и режим + WeSpeaker.</li><li>Добавил автоматическое эхоподавление.</li><li>Убрал дубли слов на стыках и улучшил отображение перебиваний.</li><li>Капсула скрывается после открытия готового транскрипта.</li></ul>]]></description>
+            <pubDate>Tue, 08 Dec 2026 17:35:42 +0300</pubDate>
+            <sparkle:version>122</sparkle:version>
+            <sparkle:shortVersionString>2.4.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/spryka/meeting-companion/releases/download/v2.4.0/Meeting-Companion-2.4.0-arm64.zip" length="18616303" type="application/octet-stream" sparkle:edSignature="A9wemtXtEPttSWAxV/YGLw9FcR3SDBRT+44q4+XYd3jVk4vy4TgMZ5WWhXLUjbDDrvRmez3sxBM6pu5dS9ijAw=="/>
+        </item>
+        <item>
             <title>2.4.0-beta.5</title>
             <pubDate>Mon, 07 Dec 2026 11:56:25 +0300</pubDate>
             <sparkle:channel>beta</sparkle:channel>
