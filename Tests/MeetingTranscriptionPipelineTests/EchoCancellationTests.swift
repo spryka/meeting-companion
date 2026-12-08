@@ -335,7 +335,7 @@ struct EchoCancellationTests {
         #expect(bypass.outcome == .bypassed)
         #expect(bypass.audioURL == host)
         #expect(bypass.warnings.isEmpty)
-        #expect(bypass.skipReason?.isEmpty == false)
+        #expect(bypass.skipReason == "Эхо не обнаружено")
         #expect(!FileManager.default.fileExists(atPath: log.path))
 
         try Self.writePCM(dry, to: host)
@@ -407,7 +407,7 @@ struct EchoCancellationTests {
         #expect(echo.state == (invalidReference ? .failed : .skipped))
         #expect(progress.filter { $0.stage == .warning }.count == (invalidReference ? 1 : 0))
         if !invalidReference {
-            #expect(echo.skipReason?.isEmpty == false)
+            #expect(echo.skipReason == "Системный звук отсутствует")
             #expect(echo.warning == nil)
         }
     }

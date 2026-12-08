@@ -60,13 +60,19 @@ private actor Capsule24Runner: TranscriptionRunnerProtocol {
 }
 
 private actor Capsule28OpenGate {
-    private var continuation: CheckedContinuation<Void, Never>?
+    private var continuations: [CheckedContinuation<Void, Never>] = []
     private var released = false
-    var waiting: Bool { continuation != nil }
+    var waiting: Bool { !continuations.isEmpty }
+    var waitingCount: Int { continuations.count }
     func wait() async {
-        if !released { await withCheckedContinuation { continuation = $0 } }
+        if !released { await withCheckedContinuation { continuations.append($0) } }
     }
-    func open() { released = true; continuation?.resume(); continuation = nil }
+    func open() {
+        released = true
+        let pending = continuations
+        continuations.removeAll()
+        for continuation in pending { continuation.resume() }
+    }
     func hold() { released = false }
 }
 
@@ -646,12 +652,15 @@ private actor Capsule28OpenGate {
         model.dismissSettings()
     }
 
-    @Test(arguments: [false, true]) func settings29PreloadedOpenRejectsLateModal(settings: Bool) async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("settings29-" + UUID().uuidString)
+    @Test(arguments: ["external", "settings", "native"])
+    func settings29PreloadedOpenRejectsLateModal(modal: String) async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("settings29-" + UUID().uuidString)
         let folder = root.appendingPathComponent("saved")
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("raw"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let url = folder.appendingPathComponent("saved.m4a")
+        try Data().write(to: url)
         try Data("Synthetic saved A".utf8).write(to: folder.appendingPathComponent("saved.sources.transcript.txt"))
         let repo = RecordingHistoryRepository()
         var entry = RecordingEntry.load(recording: url); entry.phase = .completed
@@ -678,21 +687,27 @@ private actor Capsule28OpenGate {
         await gate.hold()
         model.openResults()
         try await settle { await gate.waiting }
-        if settings { #expect(model.presentSettings()) }
+        if modal == "settings" { #expect(model.presentSettings()) }
+        else if modal == "native" { workspace.nativeInput = { true } }
         else { workspace.externalModal = true }
         await gate.open()
-        for _ in 0..<100 { await Task.yield() }
+        try await settle { model.processingNavigationNotice != nil || model.capsuleDismissed }
         #expect(workspace.current === currentA && workspace.failure == nil)
         #expect(!model.capsuleDismissed && model.showsProcessingCapsule)
-        if settings { model.dismissSettings() }
+        #expect(model.processingNavigationNotice != nil)
+        if modal == "settings" { model.dismissSettings() }
+        else if modal == "native" { workspace.nativeInput = { false } }
         else { workspace.externalModal = false }
+        #expect(await model.requestRecordingTrash(url))
+        model.cancelRecordingTrash()
         model.openResults()
         try await settle { model.capsuleDismissed }
         #expect(workspace.current === currentA)
+        #expect(model.processingNavigationNotice == nil)
         workspace.closeCurrent()
     }
 
-    @Test(arguments: ["admitted", "modal", "missing", "deleted", "capture", "job", "generation", "failedCaptureAfterOpen"])
+    @Test(arguments: ["admitted", "viewLoad", "modal", "settings", "native", "missing", "deleted", "capture", "job", "generation", "failedCaptureAfterOpen"])
     func capsule28OwnedOpenUsesRealTarget(scenario: String) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("capsule28-" + UUID().uuidString)
         let folder = root.appendingPathComponent("saved")
@@ -714,7 +729,7 @@ private actor Capsule28OpenGate {
             transportFactory: { BufferingPresentationTransport() })
         let service = ProcessingService(transcriptionRunner: runner, audioExporter: Exporter(), historyRepository: repo)
         let failCapture = scenario == "failedCaptureAfterOpen"
-        let admitted = scenario == "admitted" || failCapture
+        let admitted = scenario == "admitted" || scenario == "viewLoad" || failCapture
         let captureGate = Capsule28OpenGate()
         let model = isolatedRecorderModel(processingService: service, historyRepository: repo, workspace: workspace, defaults: defaults,
             captureControllerFactory: { output, _, _ in
@@ -741,19 +756,35 @@ private actor Capsule28OpenGate {
         var presented = 0
         model.onPresentWorkspace = { presented += 1 }
         if scenario == "modal" { workspace.externalModal = true }
+        if scenario == "settings" { #expect(model.presentSettings()) }
+        if scenario == "native" { workspace.nativeInput = { true } }
         if scenario == "missing" { model.lastFileURL = root.appendingPathComponent("missing/missing.m4a") }
         if scenario == "deleted" { try FileManager.default.removeItem(at: text) }
         model.openResults()
-        if scenario == "modal" || scenario == "missing" {
+        if ["modal", "settings", "native", "missing"].contains(scenario) {
             for _ in 0..<20 { await Task.yield() }
             #expect(presented == 0 && !model.capsuleDismissed)
             #expect(workspace.current == nil)
+            #expect(model.processingNavigationNotice != nil)
+            await gate.open()
             workspace.externalModal = false
             return
         }
         try await settle { await gate.waiting }
         #expect(presented == 1 && !model.capsuleDismissed)
-        if scenario == "capture" {
+        var viewLoad: Task<Void, Never>?
+        if scenario == "viewLoad" {
+            let request = model.workspaceLoadRequest
+            var viewLoadFinished = false
+            viewLoad = Task {
+                await model.loadWorkspace(request)
+                viewLoadFinished = true
+            }
+            try await settle {
+                let waiting = await gate.waitingCount
+                return viewLoadFinished || waiting == 2
+            }
+        } else if scenario == "capture" {
             #expect(await model.startRecordingIntent(customTitle: "Concurrent synthetic capture"))
         } else if scenario == "job" {
             let other = root.appendingPathComponent("other/other.m4a")
@@ -770,9 +801,16 @@ private actor Capsule28OpenGate {
             model.syncProcessingPresentation(url) // A new actual terminal presentation owns a new deadline.
         }
         await gate.open()
+        await viewLoad?.value
         try await settle { workspace.current?.state.id == url || workspace.failure != nil }
         for _ in 0..<20 { await Task.yield() }
         #expect(model.capsuleDismissed == admitted)
+        if scenario == "deleted" {
+            try await settle { model.processingNavigationNotice != nil }
+        }
+        if scenario == "viewLoad" {
+            #expect(await model.loadWorkspace(model.workspaceLoadRequest) == false)
+        }
         if let controller {
             let panel = try #require(controller.panel)
             let hiddenAlpha = try capsuleCenterAlpha(model)

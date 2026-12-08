@@ -41,8 +41,8 @@ final class TranscriptReviewWindowManager: ObservableObject {
     var hasForeignInput: Bool { trashInput() || externalModal || current?.currentDraftIdentity != nil }
     var hasInput: Bool { settingsInput() || hasForeignInput }
 
-    func admitNavigation() -> Bool {
-        guard !hasInput else {
+    func admitNavigation(blockingNativeInput: Bool = false) -> Bool {
+        guard !hasInput, !blockingNativeInput || !nativeInput() else {
             commandNotice = "Сохраните или отмените ввод перед этим действием."
             current?.rejectConflictingAction()
             return false
@@ -71,8 +71,8 @@ final class TranscriptReviewWindowManager: ObservableObject {
     }
 
     @discardableResult
-    func open(recordingURL: URL, title: String) async throws -> TranscriptReviewWindowModel {
-        try await open(recordingURL: recordingURL, title: title, ownTrashModal: { false })
+    func open(recordingURL: URL, title: String, blockingNativeInput: Bool = false) async throws -> TranscriptReviewWindowModel {
+        try await open(recordingURL: recordingURL, title: title, blockingNativeInput: blockingNativeInput, ownTrashModal: { false })
     }
 
     func prepareForTrash(_ recording: URL, ownsModal: @MainActor () -> Bool) async -> Bool {
@@ -91,11 +91,12 @@ final class TranscriptReviewWindowManager: ObservableObject {
         try await open(recordingURL: recordingURL, title: title, ownTrashModal: ownsModal)
     }
 
-    private func open(recordingURL: URL, title: String, ownTrashModal: @escaping @MainActor () -> Bool) async throws -> TranscriptReviewWindowModel {
+    private func open(recordingURL: URL, title: String, blockingNativeInput: Bool = false,
+                      ownTrashModal: @escaping @MainActor () -> Bool) async throws -> TranscriptReviewWindowModel {
         func admitted() -> Bool {
             guard !retentionInProgress(RecordingEntry.canonicalURL(recordingURL)) else { return false }
             if ownTrashModal(), trashInput(), !settingsInput(), !nativeInput(), !externalModal, current?.currentDraftIdentity == nil { return true }
-            return admitNavigation()
+            return admitNavigation(blockingNativeInput: blockingNativeInput)
         }
         let key = RecordingEntry.canonicalURL(recordingURL)
         guard !retentionInProgress(key) else { throw TranscriptEditsError.conflict("Выполняется автоочистка записи.") }

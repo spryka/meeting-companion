@@ -403,6 +403,7 @@ final class RecorderViewModel: ObservableObject {
         let jobs: Int
     }
     private var completedWorkspaceLoadRequest: WorkspaceLoadRequest?
+    private var capsuleResultsLoadRequest: WorkspaceLoadRequest?
     var workspaceLoadRequest: WorkspaceLoadRequest {
         WorkspaceLoadRequest(requested: workspaceRequested, generation: workspaceOpenGeneration,
             url: selectedHistoryURL, phase: selectedHistoryURL.flatMap { history.entry($0)?.phase }, jobs: transcriptionJobs)
@@ -419,17 +420,25 @@ final class RecorderViewModel: ObservableObject {
 
     @discardableResult
     func loadWorkspace(_ request: WorkspaceLoadRequest) async -> Bool {
+        // The capsule owns this request even if the workspace view appears after it completes.
+        guard capsuleResultsLoadRequest != request else { return false }
+        return await performWorkspaceLoad(request)
+    }
+
+    private func performWorkspaceLoad(_ request: WorkspaceLoadRequest, blockingNativeInput: Bool = false) async -> Bool {
         guard !Task.isCancelled, request.requested, request == workspaceLoadRequest,
               let url = request.url, let entry = history.entry(url),
-              workspace.admitNavigation() else { return false }
+              workspace.admitNavigation(blockingNativeInput: blockingNativeInput) else { return false }
         defer {
-            if !Task.isCancelled, request == workspaceLoadRequest, !workspace.hasInput {
+            if !Task.isCancelled, request == workspaceLoadRequest, !workspace.hasInput,
+               !blockingNativeInput || (!workspace.nativeInput() && workspace.commandNotice == nil) {
                 completedWorkspaceLoadRequest = request
             }
         }
         do {
-            let target = try await workspace.open(recordingURL: url, title: entry.effectiveTitle)
+            let target = try await workspace.open(recordingURL: url, title: entry.effectiveTitle, blockingNativeInput: blockingNativeInput)
             return !Task.isCancelled && request == workspaceLoadRequest && !workspace.hasInput
+                && (!blockingNativeInput || !workspace.nativeInput())
                 && workspace.current === target && target.state.id == url && !target.state.isClosed
         } catch { return false }
     }
@@ -618,21 +627,49 @@ final class RecorderViewModel: ObservableObject {
     func openResults() {
         guard case .completed = transcriptionState,
               !isRecording, !sessionStarting, !sessionStopping,
-              let lastFileURL, let entry = history.entry(lastFileURL), entry.phase == .completed,
-              entry.capabilities.canReview || entry.capabilities.hasSavedText,
-              showTranscript(lastFileURL) != nil else { return }
+              let lastFileURL else { return }
+        guard let entry = history.entry(lastFileURL) else {
+            processingNavigationNotice = "Запись больше недоступна."
+            return
+        }
+        guard entry.phase == .completed, entry.capabilities.canReview || entry.capabilities.hasSavedText else {
+            processingNavigationNotice = entry.capabilities.reason ?? "Транскрипт недоступен."
+            return
+        }
+        let previousPreview = completedWorkspaceLoadRequest == workspaceLoadRequest && workspace.failure == nil
+            && workspace.current?.state.id == entry.id ? workspace.current : nil
+        guard workspace.admitNavigation(blockingNativeInput: true),
+              let request = showTranscript(lastFileURL) else {
+            processingNavigationNotice = workspace.commandNotice
+            return
+        }
+        processingNavigationNotice = nil
         let deadlineID = capsuleDeadlineID, jobID = capsuleJobID, terminalState = transcriptionState
+        capsuleResultsLoadRequest = request
         onPresentWorkspace?()
-        let request = workspaceLoadRequest
         Task {
-            let opened = await loadWorkspace(request)
-            guard opened, !workspace.hasInput, request == workspaceLoadRequest, request.url == entry.id,
-                  workspace.current?.state.id == entry.id, workspace.failure == nil,
+            let opened = await performWorkspaceLoad(request, blockingNativeInput: true)
+            guard request == workspaceLoadRequest, request.url == entry.id,
                   self.lastFileURL == lastFileURL, transcriptionState == terminalState,
                   capsuleDeadlineID == deadlineID, capsuleJobID == jobID,
                   pendingCapsuleEnqueue == nil, transcriptionJobs == 0, !isAdmittingProcessing,
                   !isRecording, !sessionStarting, !sessionStopping,
                   !recordingCancelled, recordingSaveError == nil else { return }
+            if !opened, let previousPreview, workspace.current === previousPreview,
+               !previousPreview.state.isClosed, workspace.failure == nil {
+                completedWorkspaceLoadRequest = request
+            }
+            guard !capsuleDismissed else { return }
+            let rejection = workspace.commandNotice
+            guard workspace.admitNavigation(blockingNativeInput: true) else {
+                processingNavigationNotice = workspace.commandNotice
+                return
+            }
+            guard opened else {
+                processingNavigationNotice = rejection ?? workspace.failure ?? "Не удалось открыть транскрипт."
+                return
+            }
+            guard workspace.current?.state.id == entry.id, workspace.failure == nil else { return }
             capsuleDismissed = true
         }
     }

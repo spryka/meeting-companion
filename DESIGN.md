@@ -180,6 +180,7 @@ vertical 12 pt, зазор текста и кнопки 12 pt. Сверху titl
 не предусмотрены; terminal timeout и скрытие после accepted Open сохраняются.
 Проценты и дорожки находятся в `ProcessingDetailsView` в workspace; неизвестный
 total не создаёт долю. Processing UI обновляется дискретными событиями без анимации.
+Штатный пропуск эхоподавления отмечается нейтральным минусом и короткой причиной.
 
 - `ODButtonStyle`: padding12×8, minHeight36 или compact32, radius8; secondary
   border `line`, primary accent без border. Hover меняет fill, pressed opacity0.7,

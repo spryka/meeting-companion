@@ -171,9 +171,15 @@ struct CompactRecordingView: View {
 struct ProcessingStationSymbol: View {
     let state: ProcessingProgressSnapshot.State
     let size: CGFloat
+    let neutralSkip: Bool
+
     var body: some View {
         Group {
-            if state == .skipped || state == .failed || state == .warning {
+            if neutralSkip {
+                Image(systemName: "minus.circle")
+                    .font(.system(size: size))
+                    .foregroundStyle(ODColors.muted)
+            } else if state == .skipped || state == .failed || state == .warning {
                 RoundedRectangle(cornerRadius: size > 8 ? 4 : 1)
                     .fill(ODColors.warning)
                     .overlay(Text("!").font(.system(size: size > 8 ? 14 : 8, weight: .bold)).foregroundStyle(ODColors.surface))

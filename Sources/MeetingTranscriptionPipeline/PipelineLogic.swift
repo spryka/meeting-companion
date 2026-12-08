@@ -66,11 +66,6 @@ public enum PipelineLogic {
         }
     }
 
-    static func placeWindowWords(_ words: [PipelineWord], start: Double, end: Double, last: Bool) throws -> [PipelineWord] {
-        try placeWindow(words, start: start, end: end)
-            .filter { ownsWordStart($0.start, windowStart: start, end: end, last: last) }
-    }
-
     public static func stitchWindows(_ windows: [RecognizedWindow]) -> [PipelineWord] {
         guard !windows.isEmpty else { return [] }
         var output: [PipelineWord] = []

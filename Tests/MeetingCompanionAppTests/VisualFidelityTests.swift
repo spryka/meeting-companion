@@ -583,11 +583,21 @@ private final class SyntheticLevels: AudioLevelMonitoring, @unchecked Sendable {
             }
             let pipeline = preset ?? (parakeet ? .gigaamV3Parakeet : .gigaamV3)
             _ = await service.enqueue(recordingURL: url, settings: .init(
-                pipeline: pipeline, echoCancellationMode: aec ? .on : .off,
+                pipeline: pipeline, echoCancellationMode: optional ? .auto : (aec ? .on : .off),
                 voiceMatchPolicy: voices ? RecorderViewModel.defaultVoiceMatchPolicy : nil
             ))
             for _ in 0..<500 { if await runner.waiting { break }; try await Task.sleep(for: .milliseconds(5)) }
-            if aec { await runner.emit(.init(stage: .echo, channel: "host", completed: 0, total: 0, state: .completed)) }
+            if optional {
+                await runner.emit(.init(stage: .echo, channel: "host", completed: 0, total: 0,
+                                        state: .skipped, skipReason: "Эхо не обнаружено"))
+                try await settle { model.capsuleProgress?.skipReasons[.echo] == "Эхо не обнаружено" }
+            } else if aec && !parakeet {
+                await runner.emit(.init(stage: .echo, channel: "host", completed: 0, total: 0,
+                                        warning: "Синтетическая ошибка эхоподавления", state: .failed))
+                try await settle { model.capsuleProgress?.states[.echo] == .failed }
+            } else if aec {
+                await runner.emit(.init(stage: .echo, channel: "host", completed: 0, total: 0, state: .completed))
+            }
             if preset == .multilingualV2RuEnEDIAR {
                 for (source, state) in [("host", TranscriptionProgress.State.started),
                                         ("remote", .started), ("host", .started),
