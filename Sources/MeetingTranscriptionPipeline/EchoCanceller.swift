@@ -110,7 +110,7 @@ public struct EchoCanceller: Sendable {
             }
             guard remoteActive else {
                 return .init(audioURL: host, outcome: .bypassed, warnings: [],
-                             skipReason: "Системный звук пуст — эхоподавление пропущено.")
+                             skipReason: "Системный звук отсутствует")
             }
 
             let mask: [Range<Int>]
@@ -120,7 +120,7 @@ public struct EchoCanceller: Sendable {
                 }
                 guard !mask.isEmpty else {
                     return .init(audioURL: host, outcome: .bypassed, warnings: [],
-                                 skipReason: "Эхо на дорожке микрофона не обнаружено.")
+                                 skipReason: "Эхо не обнаружено")
                 }
             } else {
                 mask = [0..<frames]

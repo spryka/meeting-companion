@@ -798,19 +798,23 @@ struct ProcessingDetailsView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(snapshot.route.enumerated()), id: \.element) { index, station in
                 let state = snapshot.states[station] ?? .future
+                let reason = snapshot.reasons[station]
+                let skipReason = snapshot.skipReasons[station]
+                let neutralSkip = station == .echo && state == .skipped && skipReason != nil && reason == skipReason
                 HStack(alignment: .top, spacing: 12) {
                     VStack(spacing: 0) {
-                        ProcessingStationSymbol(state: state, size: 24)
+                        ProcessingStationSymbol(state: state, size: 24, neutralSkip: neutralSkip)
                         if index < snapshot.route.count - 1 {
                             Rectangle().fill(ODColors.track).frame(width: 2).frame(minHeight: 32)
                         }
                     }.frame(width: 24)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(station.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(ODColors.ink)
-                        Text(status(state)).font(.system(size: 12)).foregroundStyle(ODColors.muted)
-                        if let reason = snapshot.reasons[station] {
+                        Text((neutralSkip ? skipReason : nil) ?? status(state))
+                            .font(.system(size: 12)).foregroundStyle(ODColors.muted)
+                        if let reason, !neutralSkip {
                             Text(reason).font(.system(size: 12))
-                                .foregroundStyle(snapshot.skipReasons[station] == reason ? ODColors.muted : ODColors.warning)
+                                .foregroundStyle(skipReason == reason ? ODColors.muted : ODColors.warning)
                                 .textSelection(.enabled)
                         }
                     }.padding(.bottom, 16)

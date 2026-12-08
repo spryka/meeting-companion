@@ -96,7 +96,7 @@ public final class PipelineRunner: @unchecked Sendable {
     }
 
     private func makeRecognizer(checkCancel: @escaping () throws -> Void) throws
-        -> ([Float], Double, Double, Bool) throws -> [PipelineWord] {
+        -> ([Float], Double, Double) throws -> [PipelineWord] {
         if pipeline.usesMultilingual {
             let recognizer: MultilingualRecognizer
             do {
@@ -104,9 +104,9 @@ public final class PipelineRunner: @unchecked Sendable {
             } catch {
                 throw PipelineError("\(pipeline.recognitionModel): \(error.localizedDescription)")
             }
-            return { samples, start, end, last in
+            return { samples, start, end in
                 let words = try recognizer.recognize(samples, checkCancel: checkCancel)
-                return try PipelineLogic.placeWindowWords(words, start: start, end: end, last: last)
+                return try PipelineLogic.placeWindow(words, start: start, end: end)
             }
         }
         let gigaamDir = modelPath("gigaam")
@@ -123,7 +123,7 @@ public final class PipelineRunner: @unchecked Sendable {
         for name in store.names() { eval(try store.load(name)) }
         MLX.Stream.gpu.synchronize()
 
-        return { samples, start, end, last in
+        return { samples, start, end in
             var chunk = samples
             if chunk.count < 320 { chunk += [Float](repeating: 0, count: 320 - chunk.count) }
             let f = try frontend.computeFlat(samples: chunk)
@@ -139,7 +139,7 @@ public final class PipelineRunner: @unchecked Sendable {
                 return ASRToken(id: step.token, piece: piece, start: time,
                                 end: min(end - start, time + 0.1), frame: step.timeIndex)
             }
-            return try PipelineLogic.assemble(tokens, start: start, end: end, last: last)
+            return try PipelineLogic.assembleWindow(tokens, start: start, end: end)
         }
     }
 
@@ -295,6 +295,7 @@ public final class PipelineRunner: @unchecked Sendable {
                 let grid = PipelineLogic.windows(channels[i].frameCount)
                 onProgress?(PipelineProgressEvent(stage: .gigaam, channel: channels[i].id.rawValue, completed: 0, total: grid.count))
 
+                var recognizedWindows: [PipelineLogic.RecognizedWindow] = []
                 for (j, range) in grid.enumerated() {
                     try checkCancellation(checkCancel)
                     if channels[i].windowMask[j] {
@@ -302,12 +303,18 @@ public final class PipelineRunner: @unchecked Sendable {
                         let end = Double(range.upperBound) / 16000.0
                         let words = try autoreleasepool {
                             let chunk = try self.loadAudioChunk(url: channels[i].recognitionURL, range: range)
-                            return try recognize(chunk, start, end, range.upperBound == channels[i].frameCount)
+                            return try recognize(chunk, start, end)
                         }
-                        channels[i].gigaamWords += words
+                        recognizedWindows.append(PipelineLogic.RecognizedWindow(
+                            start: start,
+                            end: end,
+                            isLast: range.upperBound == channels[i].frameCount,
+                            words: words
+                        ))
                     }
                     onProgress?(PipelineProgressEvent(stage: .gigaam, channel: channels[i].id.rawValue, completed: j + 1, total: grid.count))
                 }
+                channels[i].gigaamWords = PipelineLogic.stitchWindows(recognizedWindows)
 
                 station(.speakers, channels[i].id.rawValue, .started)
                 channels[i].gigaamWords = PipelineLogic.assign(channels[i].gigaamWords, channels[i].intervals)
@@ -336,7 +343,7 @@ public final class PipelineRunner: @unchecked Sendable {
                         let grid = PipelineLogic.windows(channels[i].frameCount)
                         onProgress?(PipelineProgressEvent(stage: .parakeet, channel: channels[i].id.rawValue, completed: 0, total: grid.count))
                         do {
-                            var donorWords: [PipelineWord] = []
+                            var donorWindows: [PipelineLogic.RecognizedWindow] = []
                             for (j, range) in grid.enumerated() {
                                 try checkCancellation(checkCancel)
                                 if channels[i].windowMask[j] {
@@ -353,15 +360,21 @@ public final class PipelineRunner: @unchecked Sendable {
                                         }
                                     }
                                     MLX.Stream.gpu.synchronize()
-                                    donorWords += try PipelineLogic.assemble(
+                                    let windowWords = try PipelineLogic.assembleWindow(
                                         tokens,
                                         start: start,
-                                        end: end,
-                                        last: range.upperBound == channels[i].frameCount
+                                        end: end
                                     )
+                                    donorWindows.append(PipelineLogic.RecognizedWindow(
+                                        start: start,
+                                        end: end,
+                                        isLast: range.upperBound == channels[i].frameCount,
+                                        words: windowWords
+                                    ))
                                 }
                                 onProgress?(PipelineProgressEvent(stage: .parakeet, channel: channels[i].id.rawValue, completed: j + 1, total: grid.count))
                             }
+                            let donorWords = PipelineLogic.stitchWindows(donorWindows)
                             station(.correction, channels[i].id.rawValue, .started)
                             let (corrected, journal) = PipelineLogic.cascade(channels[i].gigaamWords, donorWords)
                             channels[i].finalWords = corrected

@@ -143,7 +143,7 @@ final class RecorderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 self?.updateStatusIcon(isRecording: recording, microphoneMuted: muted, isProcessing: jobs > 0)
             }
         model.onPresentWorkspace = { [weak self] in
-            self?.showWindow()
+            self?.presentWorkspace()
         }
     }
 

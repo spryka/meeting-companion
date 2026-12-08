@@ -2,11 +2,24 @@ import Foundation
 import MeetingCompanionCore
 
 public enum PipelineLogic {
-    public static func assemble(
+    public struct RecognizedWindow: Equatable, Sendable {
+        public let start: Double
+        public let end: Double
+        public let isLast: Bool
+        public let words: [PipelineWord]
+
+        public init(start: Double, end: Double, isLast: Bool, words: [PipelineWord]) {
+            self.start = start
+            self.end = end
+            self.isLast = isLast
+            self.words = words
+        }
+    }
+
+    public static func assembleWindow(
         _ tokens: [ASRToken],
         start: Double,
-        end: Double,
-        last: Bool
+        end: Double
     ) throws -> [PipelineWord] {
         var result: [PipelineWord] = []
         var previous = -Double.infinity
@@ -27,21 +40,421 @@ public enum PipelineLogic {
             result[result.count - 1].end = max(result.last!.end, until)
         }
         return result.map { var w = $0; w.text = w.text.trimmingCharacters(in: .whitespaces); return w }
-            .filter { !$0.text.isEmpty && ownsWordStart($0.start, windowStart: start, end: end, last: last) }
+            .filter { !$0.text.isEmpty }
     }
 
-    static func placeWindowWords(_ words: [PipelineWord], start: Double, end: Double, last: Bool) throws -> [PipelineWord] {
+    public static func assemble(
+        _ tokens: [ASRToken],
+        start: Double,
+        end: Double,
+        last: Bool
+    ) throws -> [PipelineWord] {
+        try assembleWindow(tokens, start: start, end: end)
+            .filter { ownsWordStart($0.start, windowStart: start, end: end, last: last) }
+    }
+
+    static func placeWindow(_ words: [PipelineWord], start: Double, end: Double) throws -> [PipelineWord] {
         var previousStart = 0.0
-        return try words.compactMap { word in
+        return try words.map { word in
             guard word.start.isFinite, word.end.isFinite, word.start >= previousStart,
                   word.end >= word.start, word.end <= end - start + 0.000_001 else {
                 throw PipelineError("Некорректный таймкод слова Multilingual-v2")
             }
             previousStart = word.start
             let at = start + word.start
-            guard ownsWordStart(at, windowStart: start, end: end, last: last) else { return nil }
             return PipelineWord(start: at, end: min(end, start + word.end), text: word.text)
         }
+    }
+
+    public static func stitchWindows(_ windows: [RecognizedWindow]) -> [PipelineWord] {
+        guard !windows.isEmpty else { return [] }
+        var output: [PipelineWord] = []
+        var prev: RecognizedWindow? = nil
+        var prevOutputStart = 0
+
+        for curr in windows {
+            if let p = prev, p.end > curr.start {
+                prevOutputStart = stitchOverlap(
+                    output: &output,
+                    prevOutputStart: prevOutputStart,
+                    prevEnd: p.end,
+                    prevIsEmpty: p.words.isEmpty,
+                    curr: curr
+                )
+            } else {
+                if let p = prev, !p.isLast {
+                    let upper = p.start + 24.5
+                    let kept = output[prevOutputStart...].filter { $0.start < upper }
+                    output.replaceSubrange(prevOutputStart..., with: kept)
+                }
+                prevOutputStart = output.count
+                let lower = curr.start == 0 ? -Double.infinity : curr.start + 0.5
+                for word in curr.words where word.start >= lower {
+                    appendMonotonic(word, to: &output)
+                }
+            }
+            prev = curr
+        }
+
+        if let last = prev, !last.isLast {
+            let upper = last.start + 24.5
+            let kept = output[prevOutputStart...].filter { $0.start < upper }
+            output.replaceSubrange(prevOutputStart..., with: kept)
+        }
+
+        return output
+    }
+
+    private static func appendMonotonic(_ word: PipelineWord, to output: inout [PipelineWord]) {
+        var w = word
+        if let lastStart = output.last?.start, w.start < lastStart {
+            w.start = lastStart
+        }
+        if w.end < w.start {
+            w.end = w.start
+        }
+        output.append(w)
+    }
+
+    private static let handoffTrailingPunctuation: Set<Character> = [".", ",", "!", "?", ";", ":", "…"]
+    private static let handoffClosingDelimiters: Set<Character> = ["»", "\"", "”", "’", ")", "]", "}"]
+    private static let numericSeparators: Set<Character> = [".", ",", ":", "/"]
+
+    private static func seamKey(_ text: String) -> String {
+        let chars = Array(text.lowercased())
+        var out = ""
+        out.reserveCapacity(chars.count)
+        for idx in chars.indices {
+            let char = chars[idx]
+            if char == "ё" {
+                out.append("е")
+            } else if char.isLetter || char.isNumber {
+                out.append(char)
+            } else if out.isEmpty, char == "-" || char == "−" || char == "+",
+                      idx + 1 < chars.count, chars[idx + 1].isNumber {
+                out.append(char == "−" ? "-" : char)
+            } else if numericSeparators.contains(char),
+                      idx > 0, idx + 1 < chars.count,
+                      chars[idx - 1].isNumber, chars[idx + 1].isNumber {
+                out.append(char)
+            }
+        }
+        return out
+    }
+
+    private static func wordsOverlapTemporally(_ a: PipelineWord, _ b: PipelineWord) -> Bool {
+        let startDelta = b.start - a.start
+        let endDelta = b.end - a.end
+        let overlap = min(a.end, b.end) - max(a.start, b.start)
+        return overlap >= 0.0
+            && startDelta >= -0.35 && startDelta <= 0.80
+            && endDelta >= -0.65 && endDelta <= 0.65
+    }
+
+    private static func wordsMatchWithColdStartGap(_ a: PipelineWord, _ b: PipelineWord) -> Bool {
+        let startDelta = b.start - a.start
+        let endDelta = b.end - a.end
+        let gap = b.start - a.end
+        return gap > 0 && gap <= 0.35
+            && startDelta >= 0.0 && startDelta <= 0.50
+            && endDelta >= -0.10 && endDelta <= 0.65
+    }
+
+    private static func wordTimeError(_ a: PipelineWord, _ b: PipelineWord) -> Double {
+        abs(b.start - a.start) + abs(b.end - a.end) + 2.0 * max(0.0, b.start - a.end)
+    }
+
+    private static func splitTrailing(_ text: String) -> (core: String, innerPunct: String, closing: String, outerPunct: String) {
+        var idx = text.endIndex
+        while idx > text.startIndex {
+            let prev = text.index(before: idx)
+            if handoffTrailingPunctuation.contains(text[prev]) { idx = prev } else { break }
+        }
+        let outerPunct = String(text[idx...])
+
+        let closingEnd = idx
+        while idx > text.startIndex {
+            let prev = text.index(before: idx)
+            if handoffClosingDelimiters.contains(text[prev]) { idx = prev } else { break }
+        }
+        let closing = String(text[idx..<closingEnd])
+
+        let innerEnd = idx
+        while idx > text.startIndex {
+            let prev = text.index(before: idx)
+            if handoffTrailingPunctuation.contains(text[prev]) { idx = prev } else { break }
+        }
+        let innerPunct = String(text[idx..<innerEnd])
+        let core = String(text[..<idx])
+        return (core, innerPunct, closing, outerPunct)
+    }
+
+    private static func mergeHandoffWordText(left: String, right: String) -> String {
+        let l = splitTrailing(left)
+        guard !l.core.isEmpty else { return left }
+        let r = splitTrailing(right)
+        if !r.closing.isEmpty {
+            return l.core + r.innerPunct + r.closing + r.outerPunct
+        }
+        if !l.closing.isEmpty {
+            let innerPunct = r.outerPunct.isEmpty ? l.innerPunct : ""
+            return l.core + innerPunct + l.closing + r.outerPunct
+        }
+        return l.core + r.outerPunct
+    }
+
+    private static func preserveLeftLowercaseIfColdStart(left: String, right: String) -> String {
+        guard let leftLetter = left.first(where: \.isLetter), leftLetter.isLowercase else {
+            return right
+        }
+        guard let idx = right.firstIndex(where: \.isLetter), right[idx].isUppercase else {
+            return right
+        }
+        let nextIdx = right.index(after: idx)
+        guard nextIdx < right.endIndex, right[nextIdx].isLowercase else {
+            return right
+        }
+        var result = right
+        result.replaceSubrange(idx...idx, with: String(right[idx]).lowercased())
+        return result
+    }
+
+    private static func commonPrefixLength(_ a: String, _ b: String) -> Int {
+        var count = 0
+        for (ca, cb) in zip(a, b) {
+            if ca == cb { count += 1 } else { break }
+        }
+        return count
+    }
+
+    private static func stitchOverlap(
+        output: inout [PipelineWord],
+        prevOutputStart: Int,
+        prevEnd: Double,
+        prevIsEmpty: Bool,
+        curr: RecognizedWindow
+    ) -> Int {
+        if curr.words.isEmpty {
+            return output.count
+        }
+        if prevIsEmpty {
+            let nextPrevOutputStart = output.count
+            for word in curr.words {
+                appendMonotonic(word, to: &output)
+            }
+            return nextPrevOutputStart
+        }
+
+        let overlapStart = curr.start
+        let overlapEnd = prevEnd
+        let midpoint = 0.5 * (overlapStart + overlapEnd)
+
+        let splitA = output[prevOutputStart...].firstIndex(where: { $0.end > overlapStart }) ?? output.endIndex
+        let tailA = Array(output[splitA...])
+        let splitB = curr.words.firstIndex(where: { $0.start >= overlapEnd + 0.6 }) ?? curr.words.endIndex
+        let headB = Array(curr.words[..<splitB])
+
+        let keysA = tailA.map { seamKey($0.text) }
+        let keysB = headB.map { seamKey($0.text) }
+
+        func matchIsGap(_ i: Int, _ j: Int) -> Bool? {
+            guard !keysA[i].isEmpty && keysA[i] == keysB[j] else { return nil }
+            if wordsOverlapTemporally(tailA[i], headB[j]) { return false }
+            if wordsMatchWithColdStartGap(tailA[i], headB[j]) { return true }
+            return nil
+        }
+
+        struct Anchor {
+            let i: Int
+            let j: Int
+            let length: Int
+            let score: Double
+        }
+
+        var bestAnchor: Anchor? = nil
+        for i in tailA.indices {
+            for j in headB.indices {
+                guard let firstIsGap = matchIsGap(i, j) else { continue }
+                var length = 1
+                var hasGapMatch = firstIsGap
+                let firstDelta = headB[j].start - tailA[i].start
+                var minDelta = firstDelta
+                var maxDelta = firstDelta
+                var errorSum = wordTimeError(tailA[i], headB[j])
+                while i + length < tailA.count && j + length < headB.count,
+                      let nextIsGap = matchIsGap(i + length, j + length) {
+                    let nextDelta = headB[j + length].start - tailA[i + length].start
+                    let candMin = min(minDelta, nextDelta)
+                    let candMax = max(maxDelta, nextDelta)
+                    if (hasGapMatch || nextIsGap) && (candMax - candMin > 0.25) {
+                        break
+                    }
+                    hasGapMatch = hasGapMatch || nextIsGap
+                    minDelta = candMin
+                    maxDelta = candMax
+                    errorSum += wordTimeError(tailA[i + length], headB[j + length])
+                    length += 1
+                }
+                if length == 1 && hasGapMatch {
+                    continue
+                }
+                let avgTimeError = errorSum / Double(length)
+                let anchorCenter = 0.5 * (tailA[i].start + tailA[i + length - 1].end)
+                let midDist = abs(anchorCenter - midpoint)
+                let score = avgTimeError + 0.5 * midDist
+
+                let candidate = Anchor(i: i, j: j, length: length, score: score)
+                if let current = bestAnchor {
+                    let better: Bool
+                    if candidate.length != current.length {
+                        better = candidate.length > current.length
+                    } else if candidate.score != current.score {
+                        better = candidate.score < current.score
+                    } else if candidate.i != current.i {
+                        better = candidate.i > current.i
+                    } else {
+                        better = candidate.j < current.j
+                    }
+                    if better { bestAnchor = candidate }
+                } else {
+                    bestAnchor = candidate
+                }
+            }
+        }
+
+        if let anchor = bestAnchor {
+            let leftHead = tailA[..<anchor.i]
+            let rightHead = headB[..<anchor.j]
+            let leftTail = tailA[(anchor.i + anchor.length)...]
+            let rightTail = headB[(anchor.j + anchor.length)...]
+
+            let prevAEnd = leftHead.last?.end
+            let anchorAStart = tailA[anchor.i].start
+            let keptHeadBeforeAnchor = rightHead.filter { word in
+                guard word.start >= midpoint, word.end <= anchorAStart else { return false }
+                if let prevAEnd, word.start < prevAEnd { return false }
+                return true
+            }
+
+            let nextBStart = rightTail.first?.start ?? curr.words[splitB...].first?.start
+            let keptTailAfterAnchor = leftTail.filter { word in
+                guard word.start < midpoint else { return false }
+                if let nextBStart, word.end > nextBStart { return false }
+                return true
+            }
+
+            output.removeSubrange(splitA...)
+            for word in leftHead {
+                appendMonotonic(word, to: &output)
+            }
+            let nextPrevOutputStart = output.count
+            for word in keptHeadBeforeAnchor {
+                appendMonotonic(word, to: &output)
+            }
+            for k in 0..<anchor.length {
+                let a = tailA[anchor.i + k]
+                let b = headB[anchor.j + k]
+                let text = (k == anchor.length - 1 && keptTailAfterAnchor.isEmpty)
+                    ? mergeHandoffWordText(left: a.text, right: b.text)
+                    : a.text
+                let lastStart = output.last?.start ?? 0.0
+                let mergedStart = max(lastStart, min(a.start, b.start))
+                let rawEnd = (a.end >= overlapEnd - 0.15 && b.end < a.end) ? b.end : a.end
+                let mergedEnd = max(mergedStart, rawEnd)
+                appendMonotonic(PipelineWord(start: mergedStart, end: mergedEnd, text: text, speaker: a.speaker), to: &output)
+            }
+            for word in keptTailAfterAnchor {
+                appendMonotonic(word, to: &output)
+            }
+            for word in rightTail {
+                appendMonotonic(word, to: &output)
+            }
+            for word in curr.words[splitB...] {
+                appendMonotonic(word, to: &output)
+            }
+            return nextPrevOutputStart
+        }
+
+        // Step B: Partial-edge fallback when tailA.last or headB overlaps a truncated edge across midpoint.
+        if let lastA = tailA.last, let ka = keysA.last,
+           lastA.start < midpoint, lastA.end >= midpoint + 0.10, ka.count >= 4,
+           !ka.contains(where: \.isNumber) {
+            enum PartialChoice {
+                case keepLeft
+                case useRight
+            }
+            var bestPartial: (j: Int, error: Double, choice: PartialChoice)? = nil
+            for j in headB.indices {
+                let b = headB[j]
+                let kb = keysB[j]
+                guard !kb.contains(where: \.isNumber) else { continue }
+                let overlap = min(lastA.end, b.end) - max(lastA.start, b.start)
+                guard overlap >= 0.08, wordsOverlapTemporally(lastA, b) else { continue }
+                let prefixLen = commonPrefixLength(ka, kb)
+                let maxLen = max(ka.count, kb.count)
+                let choice: PartialChoice
+                if ka.hasPrefix(kb) && kb.count < ka.count && kb.count >= 4 {
+                    choice = .keepLeft
+                } else if (kb.hasPrefix(ka) && kb.count > ka.count)
+                    || (!ka.hasPrefix(kb) && prefixLen >= 5 && Double(prefixLen) / Double(maxLen) >= 0.70) {
+                    choice = .useRight
+                } else {
+                    continue
+                }
+                let err = wordTimeError(lastA, b)
+                if let current = bestPartial {
+                    if err < current.error || (err == current.error && j < current.j) {
+                        bestPartial = (j, err, choice)
+                    }
+                } else {
+                    bestPartial = (j, err, choice)
+                }
+            }
+            if let partial = bestPartial {
+                let b = headB[partial.j]
+                output.removeSubrange(splitA...)
+                for word in tailA.dropLast() {
+                    appendMonotonic(word, to: &output)
+                }
+                let nextPrevOutputStart = output.count
+                let lastStart = output.last?.start ?? 0.0
+                switch partial.choice {
+                case .keepLeft:
+                    let mergedStart = max(lastStart, min(lastA.start, b.start))
+                    let hasTrailingPunct = lastA.text.last.map { handoffTrailingPunctuation.contains($0) } ?? false
+                    let rawEnd = (hasTrailingPunct && lastA.end >= overlapEnd - 0.15 && b.end < lastA.end) ? b.end : lastA.end
+                    let mergedEnd = max(mergedStart, rawEnd)
+                    let mergedText = mergeHandoffWordText(left: lastA.text, right: b.text)
+                    appendMonotonic(PipelineWord(start: mergedStart, end: mergedEnd, text: mergedText, speaker: lastA.speaker), to: &output)
+                case .useRight:
+                    let mergedStart = max(lastStart, min(lastA.start, b.start))
+                    let mergedEnd = max(mergedStart, b.end)
+                    let mergedText = preserveLeftLowercaseIfColdStart(left: lastA.text, right: b.text)
+                    appendMonotonic(PipelineWord(start: mergedStart, end: mergedEnd, text: mergedText, speaker: b.speaker ?? lastA.speaker), to: &output)
+                }
+                for word in headB[(partial.j + 1)...] {
+                    appendMonotonic(word, to: &output)
+                }
+                for word in curr.words[splitB...] {
+                    appendMonotonic(word, to: &output)
+                }
+                return nextPrevOutputStart
+            }
+        }
+
+        // Step C: Midpoint fallback.
+        output.removeSubrange(splitA...)
+        for word in tailA where word.start < midpoint {
+            appendMonotonic(word, to: &output)
+        }
+        let nextPrevOutputStart = output.count
+        for word in headB where word.start >= midpoint {
+            appendMonotonic(word, to: &output)
+        }
+        for word in curr.words[splitB...] {
+            appendMonotonic(word, to: &output)
+        }
+        return nextPrevOutputStart
     }
 
     private static func ownsWordStart(_ time: Double, windowStart: Double, end: Double, last: Bool) -> Bool {
